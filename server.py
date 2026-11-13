@@ -1008,7 +1008,8 @@ async def start_brain_and_speech() -> None:
         log.info(f"no Fish Audio key: speaking with the Windows voice "
                  f"({os.getenv('JARVIS_WINDOWS_VOICE', tts.WINDOWS_VOICE_DEFAULT)})")
     speech = SpeechScheduler(lambda t: _synth_for_speech(t), _voice_emit, prepare=strip_markdown_for_tts,
-                             transport_ready=lambda: bool(voice_clients))
+                             transport_ready=lambda: bool(voice_clients),
+                             interrupt_words_only=os.getenv("JARVIS_INTERRUPT", "").strip().lower() == "stopwords")
     await speech.start()
     # ensure_layout() rather than ensure_brain_home(): the persona's
     # `@MEMORY.md` import needs the index to exist, and the memory tools

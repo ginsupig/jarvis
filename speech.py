@@ -132,6 +132,12 @@ class Priority(IntEnum):
 
 BRIDGES = ("As I was saying —", "Back to it —", "Where was I —")
 CANCEL_WORDS = ("wait", "no", "stop", "cancel", "hold on")
+# JARVIS_INTERRUPT=stopwords: while he is speaking, only these cut him off.
+# For a room with a video or TV on: the recogniser hears its words, and
+# under the normal rule (two words he is not saying) they stop him
+# mid-sentence (2026-11-12: "Microsoft send", "Still see us standing out
+# heavy weights").
+INTERRUPT_WORDS = CANCEL_WORDS + ("jarvis",)
 UNREAD_PREFIX = "Before I forget —"
 # The last resort, and only that. An unacked chunk's tokens count as echo
 # because the chunk may still be coming out of the speaker — and nothing plays
@@ -377,7 +383,9 @@ class SpeechScheduler:
                  batch_settle: float = 2.0, ack_timeout: float = 45.0,
                  transport_ready: Optional[Callable[[], bool]] = None,
                  bridges: tuple = BRIDGES, cancel_words: tuple = CANCEL_WORDS,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 interrupt_words_only: bool = False,
+                 interrupt_words: tuple = INTERRUPT_WORDS):
         """`clock` drives scheduling decisions only; `wait_for` and
         `open_cancel_window` sleep in real time. `transport_ready` says whether
         anyone can hear us — proactive (unread/batched) speech waits for it."""
@@ -399,6 +407,8 @@ class SpeechScheduler:
         self.echo_window = echo_window
         self.bridges = bridges
         self.cancel_words = tuple(cancel_words)
+        self.interrupt_words_only = interrupt_words_only
+        self.interrupt_words = tuple(interrupt_words)
         self._next_id = 1
         self._current: Optional[Utterance] = None
         self._paused: Optional[Utterance] = None
@@ -688,6 +698,8 @@ class SpeechScheduler:
         heard as "wait". So the one-word branch also asks whether the word is
         a STEM of something he is saying.
         """
+        if self.interrupt_words_only:
+            return self._has_interrupt_word(text)
         novel = self._nonmatching(text)
         # While his audio is actually coming out of the speaker, the room is
         # full of his voice and the recogniser garbles it into words he never
@@ -716,6 +728,27 @@ class SpeechScheduler:
         if " ".join(toks) not in self.cancel_words or novel < 1:
             return False
         return not self._is_stem_echo(toks)
+
+    def _has_interrupt_word(self, text: str) -> bool:
+        """Stop-words mode: does the phrase contain an interrupt word ("stop",
+        "hold on", "jarvis", ...) that is not him being heard back?
+
+        Anywhere in the phrase, not only on its own: "no stop" and "Jarvis
+        wait" are interruptions too. A word he is saying right now, or a
+        clipped form of one ("stop" from "Stopped the run"), is his own echo.
+        """
+        toks = _tokens(text)
+        recent = self._recent_tokens()
+        for w in self.interrupt_words:
+            wt = w.split()
+            n = len(wt)
+            for i in range(len(toks) - n + 1):
+                if toks[i:i + n] != wt:
+                    continue
+                if any(t in recent for t in wt) or self._is_stem_echo(wt):
+                    continue
+                return True
+        return False
 
     def _echo_share(self, text: str) -> float:
         """What proportion of these words are ones he is saying right now.
@@ -762,7 +795,9 @@ class SpeechScheduler:
         is_cancel_word = " ".join(_tokens(text)) in self.cancel_words
         if verdict == "cancel":
             self._cancel_event.set()
-        if self._speaking and (is_cancel_word or verdict == "replay" or self._nonmatching(text) >= 2):
+        interrupts = (self._has_interrupt_word(text) if self.interrupt_words_only
+                      else self._nonmatching(text) >= 2)
+        if self._speaking and (is_cancel_word or verdict == "replay" or interrupts):
             # A cancel — or a replay request — is an answer to what was being
             # said: it was heard, so it must not come back as "Before I
             # forget —". A single-word replay trigger ("repeat", "pardon")

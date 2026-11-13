@@ -1613,3 +1613,58 @@ async def test_the_quiet_room_bar_returns_once_his_audio_has_ended(h):
     await h.ack_all()
     await asyncio.sleep(0.05)
     assert not s.is_speaking
+
+
+# ── JARVIS_INTERRUPT=stopwords: a video in the room must not cut him off ─────
+# Live, 2026-11-12: a video playing nearby gave the recogniser "Microsoft
+# send" and "Still see us standing out heavy weights" — two novel words each,
+# so he stopped mid-sentence again and again. In stop-words mode only an
+# interrupt word (cancel words + "jarvis") stops him.
+
+@pytest_asyncio.fixture
+async def hw():
+    harness = Harness()
+    harness.sched.interrupt_words_only = True
+    await harness.sched.start()
+    yield harness
+    await harness.sched.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heard", ["Microsoft send", "Still see us standing out heavy weights",
+                                   "actually check the other one"])
+async def test_stopwords_mode_ignores_ordinary_speech(hw, heard):
+    s = hw.sched
+    await s.say("Telling chitauri to proceed with the migration now.")
+    await asyncio.sleep(0.1)
+    await s.user_interim(heard)
+    assert s.is_speaking, f"{heard!r} is background talk, not an interruption"
+    await s.user_final(heard)
+    assert s.is_speaking
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heard", ["stop", "wait", "hold on", "jarvis", "no stop", "jarvis wait a second"])
+async def test_stopwords_mode_still_stops_on_an_interrupt_word(hw, heard):
+    s = hw.sched
+    await s.say("Telling chitauri to proceed with the migration now.")
+    await asyncio.sleep(0.1)
+    await s.user_interim(heard)
+    assert not s.is_speaking, f"{heard!r} should have cut him off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said,heard", [("Stop the migration, sir?", "stop"),
+                                        ("Stopped the work in chitauri, sir.", "stop")])
+async def test_stopwords_mode_ignores_his_own_echo(hw, said, heard):
+    s = hw.sched
+    await s.say(said)
+    await asyncio.sleep(0.1)
+    await s.user_interim(heard)
+    assert s.is_speaking
+
+
+def test_stopwords_mode_is_off_by_default():
+    from speech import SpeechScheduler
+    s = SpeechScheduler(lambda t: None, lambda m: None)
+    assert s.interrupt_words_only is False
