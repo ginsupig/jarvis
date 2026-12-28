@@ -32,6 +32,7 @@ Two rules govern every function:
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -695,10 +696,9 @@ def _clip(text: str) -> str:
 
 
 async def _search_rg(root: Path, query: str, binary: str) -> Hits | None:
-    """ripgrep, when it is installed. None if it could not be used at all."""
+    """Structured, bounded ripgrep output (including Windows drive paths)."""
     args = [
-        binary, "--fixed-strings", "--ignore-case", "--line-number",
-        "--no-heading", "--color", "never", "--no-messages",
+        binary, "--json", "--fixed-strings", "--ignore-case", "--no-messages",
         "--max-filesize", str(SEARCH_MAX_FILE_BYTES),
         "--max-count", "3", "--threads", "4",
     ]
@@ -707,42 +707,65 @@ async def _search_rg(root: Path, query: str, binary: str) -> Hits | None:
     args += ["--", query, str(root)]
     try:
         proc = await asyncio.create_subprocess_exec(
-            *args, cwd=str(root),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            *args, cwd=str(root), stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            limit=SEARCH_MAX_FILE_BYTES * 6 + 4096)
     except (OSError, ValueError):
-        return None
-    try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), SEARCH_SECONDS)
-    except (asyncio.TimeoutError, TimeoutError):
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-        return None
-    if proc.returncode not in (0, 1):
         return None
 
     hits = Hits()
     hits.tool = "rg"
-    for raw in stdout.decode("utf-8", "replace").splitlines():
-        parts = raw.split(":", 2)
-        if len(parts) < 3:
-            continue
-        path_text, number, body = parts
+    async def collect():
+        budget = SEARCH_BYTE_BUDGET
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            budget -= len(raw)
+            if budget < 0:
+                hits.capped = True
+                return hits
+            event = json.loads(raw)
+            if event.get("type") != "match":
+                continue
+            data = event["data"]
+            path_text = data.get("path", {}).get("text")
+            body = data.get("lines", {}).get("text")
+            number = data.get("line_number")
+            if not isinstance(path_text, str) or not isinstance(body, str) or not isinstance(number, int):
+                continue
+            try:
+                candidate = Path(path_text)
+                real = (candidate if candidate.is_absolute() else root / candidate).resolve()
+                relative = real.relative_to(Path(os.path.realpath(str(root))))
+            except (ValueError, OSError):
+                continue
+            if sensitive_reason(relative) or private_reason(real):
+                continue
+            hits.found += 1
+            if hits.found > SEARCH_HIT_COUNT_CAP:
+                hits.capped = True
+                return hits
+            if len(hits.lines) < SEARCH_MAX_HITS:
+                hits.lines.append(f"{relative.as_posix()}:{number}: {_clip(body)}")
+        await proc.wait()
+        return hits if proc.returncode in (0, 1) else None
+
+    try:
+        return await asyncio.wait_for(collect(), SEARCH_SECONDS)
+    except (asyncio.TimeoutError, ValueError, KeyError, TypeError, OSError):
+        return None
+    finally:
+        # Reap on cap, timeout, malformed output, and cancellation as well.
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         try:
-            real = Path(path_text).resolve()
-            relative = real.relative_to(Path(os.path.realpath(str(root))))
-        except (ValueError, OSError):
-            continue
-        if sensitive_reason(relative) or private_reason(real):
-            continue
-        hits.found += 1
-        if hits.found > SEARCH_HIT_COUNT_CAP:
-            hits.capped = True
-            break
-        if len(hits.lines) < SEARCH_MAX_HITS:
-            hits.lines.append(f"{relative.as_posix()}:{number}: {_clip(body)}")
-    return hits
+            await asyncio.wait_for(proc.communicate(), 1.0)
+        except (asyncio.TimeoutError, OSError, ValueError):
+            pass
 
 
 def search_by_walk(root: Path, query: str) -> Hits:

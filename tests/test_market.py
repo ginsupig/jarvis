@@ -259,7 +259,7 @@ def test_no_keys_means_no_requests(data_dir, monkeypatch):
 
 def test_the_client_cannot_trade():
     public = {n for n in dir(market.AlpacaData) if not n.startswith("_")}
-    assert public == {"DATA_URL", "TRADING_URL", "bars", "calendar"}
+    assert public == {"DATA_URL", "TRADING_URL", "bars", "calendar", "close"}  # close only releases owned HTTP resources
 
 
 # ── the voice tool ──────────────────────────────────────────────────────────

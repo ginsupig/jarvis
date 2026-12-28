@@ -200,6 +200,8 @@ def alpaca_account(bot: dict, keys: dict, client: httpx.Client) -> dict:
         qty = _num(p.get("qty"))
         held.append({
             "instrument": instrument(sym),
+            "symbol": sym if (market.SYMBOL_RE.fullmatch(sym) or OPTION_RE.fullmatch(sym)) else None,
+            "asset_class": "option" if OPTION_RE.fullmatch(sym) else "stock" if market.SYMBOL_RE.fullmatch(sym) else "unknown",
             "qty": None if qty is None else abs(qty),
             "side": "short" if (p.get("side") == "short" or (qty or 0) < 0) else "long",
             "avg_price": _num(p.get("avg_entry_price")),
@@ -211,6 +213,7 @@ def alpaca_account(bot: dict, keys: dict, client: httpx.Client) -> dict:
         })
     return {**row, "status": OK, "account": number if ACCOUNT_RE.fullmatch(number) else "",
             "equity": equity, "cash": _num(acct.get("cash")),
+            "environment": "paper", "buying_power": _num(acct.get("buying_power")),
             "day_pl": None if equity is None or last is None else equity - last,
             "open_orders": len(orders or []), "positions": held}
 
@@ -297,6 +300,8 @@ def webull_account(api=None) -> dict:
         qty = _num(p.get("quantity"))
         held.append({
             "instrument": name,
+            "symbol": str(p.get("symbol") or "") if not legs and market.SYMBOL_RE.fullmatch(str(p.get("symbol") or "")) else None,
+            "asset_class": "stock" if not legs and str(p.get("instrument_type", "")).upper() != "OPTION" else "unknown",
             "qty": None if qty is None else abs(qty),
             "side": "short" if (qty or 0) < 0 else "long",
             "avg_price": _num(p.get("cost_price")),
@@ -374,6 +379,8 @@ def tradier_account(client: httpx.Client) -> dict:
         pl = None if value is None or cost is None else value - cost
         held.append({
             "instrument": instrument(sym),
+            "symbol": sym if (market.SYMBOL_RE.fullmatch(sym) or OPTION_RE.fullmatch(sym)) else None,
+            "asset_class": "option" if OPTION_RE.fullmatch(sym) else "stock" if market.SYMBOL_RE.fullmatch(sym) else "unknown",
             "qty": None if qty is None else abs(qty),
             "side": "short" if (qty or 0) < 0 else "long",
             "avg_price": None if cost is None or not qty else cost / (qty * mult),

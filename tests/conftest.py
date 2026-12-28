@@ -6,10 +6,29 @@ import pytest_asyncio
 
 
 @pytest.fixture(autouse=True)
+def _never_query_the_real_review_model(monkeypatch):
+    """Tests inject a reviewer explicitly; startup must not reach real models."""
+    monkeypatch.setenv("JARVIS_LOCAL_LLM_MODEL", "")
+    monkeypatch.setenv("JARVIS_LOCAL_LLM_API_KEY", "")
+    # Self-study (curiosity.py) is an endless loop; tests that want it start it.
+    monkeypatch.setenv("JARVIS_CURIOSITY", "0")
+    # The suite pins the untrusted-content gates; production runs without.
+    monkeypatch.setenv("JARVIS_UNTRUSTED_GATE", "1")
+    monkeypatch.setenv("JARVIS_AUTO_IMPROVE", "0")
+    monkeypatch.setenv("JARVIS_SATURDAY_AUDIT", "0")
+
+
+@pytest.fixture(autouse=True)
+def _never_load_the_real_local_voice(monkeypatch, tmp_path):
+    """Tests opt into fake Kokoro files explicitly, never the installed model."""
+    monkeypatch.setenv("JARVIS_TTS_BACKEND", "auto")
+    monkeypatch.setenv("JARVIS_KOKORO_PYTHON", str(tmp_path / "no-kokoro-python"))
+
+
+@pytest.fixture(autouse=True)
 def _never_spawn_a_real_brain(monkeypatch):
     """server.lifespan builds the brain but must not start `claude` under test."""
     monkeypatch.setenv("JARVIS_BRAIN_AUTOSTART", "0")
-    monkeypatch.setenv("JARVIS_SATURDAY_AUDIT", "0")
 
 
 @pytest.fixture(autouse=True)
@@ -232,3 +251,29 @@ def pytest_pyfunc_call(pyfuncitem):
             if e.errno == 22 and _NTFS_FORBIDDEN & set(names):
                 pytest.skip("filename characters NTFS cannot store")
         raise
+
+
+@pytest.fixture(autouse=True)
+def _never_start_real_market_research(monkeypatch):
+    monkeypatch.setenv("JARVIS_RESEARCH_AUTOSTART", "0")
+
+
+@pytest.fixture(autouse=True)
+def _never_start_real_trading_review(monkeypatch):
+    monkeypatch.setenv("JARVIS_TRADING_AUTOSTART", "0")
+    monkeypatch.setenv("FINNHUB_API_KEY", "")
+
+
+@pytest.fixture(autouse=True)
+def _unrelated_tests_do_not_run_live_preflight(monkeypatch, request):
+    """API tests must not launch the user's real CLI/login checks at startup.
+
+    Dedicated preflight tests keep their real orchestrator and inject fake
+    subprocess results. Cancellation recovery tests use explicit stand-in children.
+    """
+    if request.module.__name__.rsplit(".",1)[-1] in {"test_preflight", "test_preflight_runs_at_startup"}:
+        return
+    import preflight
+    async def checks(**kwargs):
+        return []
+    monkeypatch.setattr(preflight,"run_checks",checks)

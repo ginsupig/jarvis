@@ -101,6 +101,10 @@ def connections_seed_path() -> Path:
 # crash: it silently marks that release's users "edited", and they receive no
 # further improvement.
 KNOWN_TEMPLATE_HASHES = frozenset({
+    "b197fcf2ef1a8796658f59f8db4512321e813e43c77b700ca373057b51951265",  # edits code himself (edit_file / write_file)
+    "a72644fc96a24d565767724ecb5e46dca9919efb97f266619e82b3e15050e9ae",  # remove conflicting legacy trading advice
+    "2f363dafa2f15d2030e2eba81c9e3a8881c5e58e0ed094398a7cf1ad2e60c81a",  # prospective trading accuracy and paper boundary
+    "eb3fe3f1958a7fc3294c08ab1e75a106083221673b07f7b31f7004c7bd7193bc",  # autonomous research
     "fa669514729ae29315c5b40a29587cc48e0636bf88b2e1e466ad21f3cfa0398a",  # brain home under JARVIS_DATA_DIR
     "05e770673312b589529b570f63ec49167eb901d0363642040bef11411ed5ae43",  # announce what needs you now
     "4238420bdd91569b1c8598a5af81a0f9550cee52a5b166267c2ec9d6f645a9dd",  # remember, recall, project_note
@@ -136,6 +140,7 @@ KNOWN_TEMPLATE_HASHES = frozenset({
     "8737aaa56e643944eae5b6e73f470d581fd701d35701e3bb04d32cdc8f20aa1b",  # the empire study beside options and trade suggestions
     "4fd5f74994642cae142a5b7a216bab95eed2db686f5f3b4fdd39cac4dfc6a5c1",  # direct advice, exit plans, and the bot audit
     "7854023f5366db4e97d9e750e6cdeaa62063b48146bda4d877aa97fa26ac2e57",  # MegaEmpire: look, never trade
+    "0456c41667bebfdb04d7736006a005352eb713284d23638427d5f4422ef6f7a0",  # natural spoken phrasing
 })
 
 # The same list, for the connections file. APPEND the new hash whenever

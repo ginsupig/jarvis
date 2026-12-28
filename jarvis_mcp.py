@@ -154,6 +154,8 @@ TOOL_SPECS = [
                                           "you heard it and it is normalised "
                                           "for you. Omit only if he named "
                                           "none.")},
+                "acceptance": {"type":"object", "description":
+                    "Optional objective completion contract: artifacts is a list of relative path/format checks (json equals/required_keys, python functions, or text contains); require_tests additionally requires recorded passing tests. Criteria must reflect the user request."},
                 "resume": {"type": "boolean",
                            "description": ("True when this continues work a "
                                            "previous run did in that project — "
@@ -615,6 +617,48 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "edit_file",
+        "description": (
+            "Change code in place: replace one exact passage of a file with new "
+            "text. read_file first and copy 'old_text' exactly, including "
+            "indentation; it must appear exactly once. For small, certain "
+            "changes — anything that needs tests run is spawn_run. Paths are "
+            "relative to the project; credentials, keys and .env are refused."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string",
+                            "description": "The project as the user refers to it."},
+                "path": {"type": "string",
+                         "description": "The file, relative to the project root."},
+                "old_text": {"type": "string",
+                             "description": "The exact text to replace."},
+                "new_text": {"type": "string",
+                             "description": "What to put in its place."},
+            },
+            "required": ["project", "path", "old_text", "new_text"],
+        },
+    },
+    {
+        "name": "write_file",
+        "description": (
+            "Create a new file in a project, or replace the whole of one. Prefer "
+            "edit_file for changing part of an existing file. Paths are relative "
+            "to the project; credentials, keys and .env are refused."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string",
+                            "description": "The project as the user refers to it."},
+                "path": {"type": "string",
+                         "description": "The file, relative to the project root."},
+                "content": {"type": "string",
+                            "description": "The complete contents of the file."},
+            },
+            "required": ["project", "path", "content"],
+        },
+    },
+    {
         "name": "open_in_editor",
         "description": (
             "Open a file, or the whole project, in the user's editor — VS Code "
@@ -838,17 +882,16 @@ TOOL_SPECS = [
     {
         "name": "market_brief",
         "description": (
-            "Your study of the stock market: the trend and volatility regime, "
+            "Use research_only=true for autonomous hypotheses and prospective results. Historical screens are exploratory. Your study of the stock market: the trend and volatility regime, "
             "breadth, sector leadership, the user's watchlist and today's movers, "
             "alerts, and which patterns have held up under testing and which were "
             "rejected as noise. With `symbol`, that one ticker in detail. Use it for "
             "'what's the market doing', 'how's NVDA', 'any patterns', 'anything "
             "unusual today'. Data is 15 minutes delayed. Say the numbers it gives; "
-            "never predict prices, and a pattern is only an edge if it says "
-            "'confirmed'."),
+            "historical pattern labels are exploratory. Use research_only=true for prospective support; this does not establish executable profits."),
         "inputSchema": {
             "type": "object",
-            "properties": {"symbol": {"type": "string",
+            "properties": {"research_only": {"type": "boolean"}, "symbol": {"type": "string",
                                       "description": "A ticker, e.g. 'NVDA'. Omit for the whole brief."}},
         },
     },
@@ -1000,12 +1043,12 @@ TOOL_SPECS = [
     {
         "name": "trade_record",
         "description": (
-            "Your track record as a suggester: every trade_plan entry you suggested, "
+            "Use detailed=true for portfolio risk, prospective cost-adjusted options outcomes, strategy calibration, deterioration and local paper status. Legacy stock-bar records are gross simulations, not option P&L. Your track record as a suggester: every trade_plan entry you suggested, "
             "scored after the close on what the price did (filled or not, stop or target "
             "first), win rate and average R, by style and setup, and the managed exit "
             "against taking it all at the first target. Use it for 'how good are "
             "your picks', 'how have your suggestions done'."),
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {"type": "object", "properties": {"detailed": {"type": "boolean", "description": "Include portfolio risk, prospective options P&L, calibration, attribution and local paper status."}}},
     },
     {
         "name": "bot_audit",

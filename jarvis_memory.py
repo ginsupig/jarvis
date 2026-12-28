@@ -13,10 +13,12 @@ keeping a stale line.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import data_paths
+import memory_retrieval
 
 MEMORY_INDEX_MAX = 80          # lines in MEMORY.md before we ask for a tidy-up
 SLUG_MAX = 60
@@ -126,6 +128,25 @@ def _title_of(path: Path) -> str | None:
     return None
 
 
+def _memory_path(title: str) -> Path:
+    """Choose the same collision-safe target for an index row and its body."""
+    title = _INDEX_STRUCTURAL.sub("", one_line(title))
+    directory = data_paths.memory_dir()
+    slug = slugify(title)
+    norm = _normalize_title(title)
+
+    path = directory / f"{slug}.md"
+    n = 2
+    while path.exists() or path.is_symlink():
+        existing_title = None if path.is_symlink() else _title_of(path)
+        if existing_title is not None and _normalize_title(existing_title) == norm:
+            break  # same memory (mod trivial punctuation/case) — update in place
+        path = directory / f"{slug}-{n}.md"
+        n += 1
+
+    return path
+
+
 def write_memory(title: str, body: str) -> Path:
     """One fact, one file. Re-writing the same title updates it in place.
 
@@ -145,19 +166,8 @@ def write_memory(title: str, body: str) -> Path:
     at a time, and flattening it would lose the user's own shape.
     """
     data_paths.ensure_memory_layout()
-    directory = data_paths.memory_dir()
-    title = one_line(title)
-    slug = slugify(title)
-    norm = _normalize_title(title)
-
-    path = directory / f"{slug}.md"
-    n = 2
-    while path.exists():
-        existing_title = _title_of(path)
-        if existing_title is not None and _normalize_title(existing_title) == norm:
-            break  # same memory (mod trivial punctuation/case) — update in place
-        path = directory / f"{slug}-{n}.md"
-        n += 1
+    title = _INDEX_STRUCTURAL.sub("", one_line(title))
+    path = _memory_path(title)
 
     stamp = datetime.now().strftime("%Y-%m-%d")
     path.write_text(f"# {title.strip()}\n\n_{stamp}_\n\n{body.strip()}\n")
@@ -165,7 +175,7 @@ def write_memory(title: str, body: str) -> Path:
 
 
 def read_memory(name: str) -> str | None:
-    path = data_paths.memory_dir() / f"{slugify(name)}.md"
+    path = doc_path("memory", name) or _memory_path(one_line(name))
     try:
         return path.read_text()
     except OSError:
@@ -282,8 +292,8 @@ def add_to_index(title: str, hook: str) -> None:
     data_paths.ensure_memory_layout()
     path = _index_path()
     title = _INDEX_STRUCTURAL.sub("", one_line(title))
+    slug = _memory_path(title).stem
     hook = one_line(hook)
-    slug = slugify(title)
     line = _index_line(title, slug, hook)
 
     try:
@@ -506,16 +516,22 @@ _STOP_WORDS = frozenset({
 })
 
 
+def _terms(text: str) -> list[str]:
+    """Shared word boundaries for ranking and supporting excerpts."""
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
 def _score(query_words: set[str], title: str, body: str) -> int:
-    """Title matches count for more: a file named for the thing you asked
-    about is almost always the one you meant."""
-    title_l, body_l = title.lower(), body.lower()
-    score = 0
-    for w in query_words:
-        if w in title_l:
-            score += 10
-        score += body_l.count(w)
-    return score
+    """Prefer query coverage, then title matches and bounded repetition."""
+    title_words = set(_terms(title))
+    counts = Counter(_terms(body))
+    matched = query_words & (title_words | counts.keys())
+    if not matched:
+        return 0
+    weight = sum(10 * (w in title_words) + min(counts[w], 5)
+                 for w in matched)
+    # Secondary weight is at most 75: coverage always wins.
+    return len(matched) * 100 + int(5 * weight / len(query_words))
 
 
 _URL_RE = re.compile(r"https?://\S+")
@@ -598,10 +614,9 @@ def _excerpt(body: str, query_words: set[str]) -> str:
         candidate = _clean_line(line)
         if candidate is None:
             continue
-        low = candidate.lower()
-        if not any(w in low for w in query_words):
+        if not query_words.intersection(_terms(candidate)):
             continue
-        if set(re.split(r"[^a-z0-9]+", low)) - {""} <= query_words:
+        if set(_terms(candidate)) <= query_words:
             if not is_heading:
                 echo_only = echo_only or candidate   # matched, says nothing new
             continue
@@ -636,23 +651,49 @@ def _sources() -> list[tuple[str, Path]]:
 def search(query: str, limit: int = 5) -> list[dict]:
     """Scored scan of the folder. No index, so it can never be stale."""
     words = {
-        w for w in re.split(r"[^a-z0-9]+", (query or "").lower())
+        w for w in _terms(query or "")
         if len(w) > 1 and w not in _STOP_WORDS
     }
-    if not words:
+    if not words or limit <= 0:
         return []
-    hits = []
-    for kind, path in _sources():
+    documents=[]
+    vocabulary=set()
+    for kind,path in _sources():
         try:
-            body = path.read_text()
-        except OSError:
+            body=path.read_text(encoding="utf-8")
+        except (OSError,UnicodeError):
             continue
-        score = _score(words, path.stem, body)
-        if score:
-            hits.append({"kind": kind, "name": path.stem, "path": str(path),
-                         "excerpt": _excerpt(body, words), "score": score})
-    hits.sort(key=lambda h: (-h["score"], h["name"]))
+        meta=memory_retrieval.metadata(body)
+        documents.append((kind,path,body,meta))
+        vocabulary.update(_terms(path.stem+" "+body))
+    expanded,corrections=memory_retrieval.expand(words,vocabulary)
+    superseded={slug for _,_,_,meta in documents for slug in meta["supersedes"]}
+    historical=memory_retrieval.historical_query(query)
+    hits=[]
+    from datetime import date
+    for kind,path,body,meta in documents:
+        stale=bool(meta["valid_until"] and meta["valid_until"]<date.today())
+        replaced=path.stem in superseded
+        if (stale or replaced) and not historical:
+            continue
+        exact=_score(words,path.stem,body)
+        semantic=_score(expanded,path.stem,body)
+        if not exact and not semantic:
+            continue
+        hits.append({"kind":kind,"name":path.stem,"path":str(path),
+                     "excerpt":_excerpt(memory_retrieval.prose(body),expanded),"score":exact or semantic,
+                     "match":"exact" if exact else "concept_or_typo",
+                     "corrections":corrections,"expired":stale,"superseded":replaced,
+                     "topic":meta["topic"]})
+    # Exact words outrank expansion; current facts outrank explicit history.
+    hits.sort(key=lambda h:(h["expired"] or h["superseded"],h["match"]!="exact",-h["score"],h["name"]))
+    topics={h["topic"] for h in hits if h["topic"]}
+    for topic in topics:
+        related=[h for h in hits if h["topic"]==topic and not h["expired"] and not h["superseded"]]
+        if len(related)>1:
+            for hit in related: hit["needs_confirmation"]=True
     return hits[:limit]
+
 
 
 # ---------------------------------------------------------------------------

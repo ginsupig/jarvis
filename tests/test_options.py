@@ -71,7 +71,9 @@ def test_describe_without_a_source():
         options.source() is None
 
 
-def test_describe_says_it_is_new():
+def test_describe_says_it_is_new(monkeypatch):
+    original = options.measure
+    monkeypatch.setattr(options,"measure",lambda src,symbol:original(src,symbol,TODAY))
     said = options.describe("SPY", src=FakeSource())
     assert said.startswith("SPY at 100.0") and "Expected move to 2026-11-11" in said
     assert "only begun recording" in said
@@ -79,7 +81,8 @@ def test_describe_says_it_is_new():
 
 def test_tools_are_wired():
     for name in ("options_study", "trade_plan", "trade_record"):
-        assert name in server.TOOL_HANDLERS and name in server.TAINT_EXEMPT_TOOLS
+        assert name in server.TOOL_HANDLERS
+        assert name in (server.TAINTING_TOOLS if name=="trade_record" else server.TAINT_EXEMPT_TOOLS)
         assert "mcp__jarvis__" + name in brain.ALLOWED_TOOLS
         assert name in {t["name"] for t in jarvis_mcp.TOOL_SPECS}
         assert name not in server.ACTING_TOOLS

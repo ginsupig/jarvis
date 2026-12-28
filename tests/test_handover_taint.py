@@ -138,7 +138,10 @@ def test_the_handover_is_still_bounded(tmp_path):
     b = brain.Brain(_config(tmp_path))
     b._handover = "x" * 5000
     prompt = b.launch_prompt()
-    assert prompt.count("x") <= brain.HANDOVER_MAX_CHARS, prompt.count("x")
+    # Bound the handover itself, not unrelated framing words such as "index".
+    carried = prompt.split('<session-output name="handover" untrusted="true">\n', 1)[1].split('\n</session-output>', 1)[0]
+    assert len(carried) <= brain.HANDOVER_MAX_CHARS
+    assert carried == "x" * brain.HANDOVER_MAX_CHARS
 
 
 # --- 2. a generation remembers that it read somebody else's words --------

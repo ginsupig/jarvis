@@ -21,6 +21,7 @@ updated is the one nobody notices.
 from __future__ import annotations
 
 import os
+import asyncio
 import shlex
 import sys
 
@@ -108,3 +109,36 @@ def kill(proc) -> None:
     """Stop a Claude Code child now: SIGKILL, or on Windows its whole tree."""
     _kill_descendants(proc)
     proc.kill()
+
+
+def close_exited_pipes(proc) -> None:
+    """Release asyncio pipe handles after exit, including inherited pipes.
+
+    Process has no public close method. Its transport is the one owner of
+    stdout/stderr handles; close it only after a known exit so this helper
+    cannot terminate a live child. Stand-in processes need no transport.
+    """
+    if proc is None or proc.returncode is None:
+        return
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        transport.close()
+
+
+async def cancel_process(proc, timeout: float = 2.0) -> None:
+    """Kill and reap an owned short-lived child before propagating cancellation."""
+    if proc.returncode is None:
+        try:
+            kill(proc)
+        except (ProcessLookupError, OSError):
+            pass
+    try:
+        await asyncio.wait_for(proc.communicate(), timeout)
+    except (asyncio.TimeoutError, OSError, ValueError):
+        pass
+    finally:
+        # Cancellation owns this child: even an inherited pipe must not keep
+        # the loop's handles alive after the bounded reap attempt.
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()

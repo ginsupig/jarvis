@@ -45,6 +45,7 @@ is the standard library.
 from __future__ import annotations
 
 import asyncio
+import claude_env
 import ctypes
 import ctypes.util
 import logging
@@ -141,12 +142,11 @@ async def _run(*args: str, timeout: float) -> tuple[int, str, str]:
 
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.CancelledError:
+        await claude_env.cancel_process(proc)
+        raise
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-            await proc.communicate()
-        except Exception:
-            pass
+        await claude_env.cancel_process(proc)
         return -1, "", f"{args[0] if args else '?'} timed out after {timeout}s"
 
     return (proc.returncode if proc.returncode is not None else -1,

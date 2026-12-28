@@ -9,6 +9,8 @@ export interface RunRow {
   status: "queued" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled";
   resume_from: string | null;
   result_text: string;
+  acceptance_json?: string;
+  verification_json?: string;
   summary: string;
   error: string;
   exit_code: number | null;
@@ -298,7 +300,54 @@ export interface LearnedSkill {
   description: string;
 }
 
+export interface TradingAccuracy {
+  candidates: {id: string; symbol: string; instrument: string; created: number; payload: {risk_per_unit: number; limit_price: number; legs: {symbol: string; side: string}[]}}[];
+  running: boolean; phase: string; last_error: string | null; outcomes: number | null;
+  data_error?: string;
+  paper_monitor?: {watched: number; issues: string[]} | null;
+  risk?: {complete: boolean; unavailable_accounts: unknown[]; groups: Record<string, {equity: number; unknown_positions: number; known_gross_delta_dollars: number; known_net_delta_dollars: number; complete: boolean}>} | null;
+  paper?: {mode: string; cash: number; reserved_cash: number; halted: boolean; orders: Record<string, number>} | null;
+  assessments: {strategy: string; regime: string; instrument: string; action: string; reasons: string[]; stats: {n: number; net_mean: number}; drift: boolean}[];
+  event_provider?: {configured: boolean; updated: number; failed: unknown[]} | null;
+}
+
+export interface StudySummary {
+  id: number; question: string; depth: number; answer: string;
+  spawned: number; lesson_id: number | null; finished_at: number | null;
+}
+
+export interface SelfStudy {
+  enabled: boolean; running: boolean; workers: number; frontier_cap: number;
+  counts: { queued: number; running: number; done: number; failed: number; deepest: number };
+  studied_this_session: number; lessons_this_session: number; spawned_this_session: number;
+  paused_until: number | null; last_error: string | null;
+  now: { id: number; question: string }[];
+  recent: StudySummary[];
+}
+
+export interface AutoImprove {
+  enabled: boolean; running: boolean; per_hour: number; concurrent: number;
+  queued: { title: string; project: string }[]; queued_count: number;
+  started_last_hour: number;
+  recent: { at: number; title: string; project: string; run_id: string | null; error?: string }[];
+}
+
 export interface LearningSnapshot {
+  studies?: SelfStudy;
+  auto_improve?: AutoImprove;
+  trading?: TradingAccuracy;
+  research?: {phase: string; running: boolean; total: number; counts: Record<string, number>; last_error: string | null; hypotheses: {title: string; status: string; reason: string; forward: {n: number}; forward_target: number}[]};
+  review?: {
+    automatic: boolean;
+    state: "stopped" | "disabled" | "idle" | "reviewing" | "retrying";
+    interval_seconds: number;
+    retry_max_seconds: number;
+    last_attempt_at: number | null;
+    last_completed_at: number | null;
+    next_attempt_at: number | null;
+    last_error: string | null;
+    reviewed_this_session: number;
+  };
   local_llm: { enabled: boolean; model: string; url: string };
   auto_apply: boolean;
   experiences: Record<string, number>;
@@ -846,4 +895,21 @@ export interface AccountsStatus {
 
 export async function getAccounts(): Promise<AccountsStatus> {
   return get<AccountsStatus>("/api/accounts");
+}
+
+export async function approvePaperExperiment(planId: string): Promise<string> {
+  const response = await fetch("/api/trading/paper/orders", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({plan_id: planId, quantity: 1, approved: true, exploration: true}),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(String(data.detail ?? "Paper order was not accepted"));
+  return String(data.order_id);
+}
+
+export async function setPaperHalt(halted: boolean): Promise<void> {
+  const response = await fetch("/api/trading/paper/halt", {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({halted}),
+  });
+  if (!response.ok) throw new Error("Paper halt setting was not accepted");
 }

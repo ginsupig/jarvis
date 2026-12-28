@@ -815,7 +815,8 @@ async def test_a_run_still_gets_the_ordinary_environment(env, monkeypatch):
 
     child = json.loads(marker.read_text())
     assert child.get("PATH") == os.environ["PATH"]
-    assert child.get("HOME") == os.environ["HOME"]
+    assert child.get("HOME") == os.environ.get("HOME")
+    assert child.get("USERPROFILE") == os.environ.get("USERPROFILE")
     assert child.get("CLAUDE_CONFIG_DIR") == "/keep/me"
     assert child.get("JARVIS_MARKER") == "kept"
 
@@ -1580,7 +1581,7 @@ def _exits_leaving_a_grandchild(tmp_path: Path, name: str,
         "sys.stdout.write(open(%r).readline())\n"
         "sys.stdout.write(%r + '\\n')\n"
         "sys.stdout.flush()\n"
-        "subprocess.Popen(['sleep', '10']%s)\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)']%s)\n"
         "sys.exit(0)\n" % (str(FIXTURE), _result_line(), stderr))
 
 

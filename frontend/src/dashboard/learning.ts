@@ -15,7 +15,7 @@
  * and re-fetches when the tab is opened and after every action.
  */
 import {
-  getLearning, approveLearning, retireLearning, ApiError,
+  getLearning, approveLearning, retireLearning, approvePaperExperiment, setPaperHalt, ApiError,
   type LearningSnapshot, type LearnedLesson, type LearnedSkill,
 } from "./api";
 import { el, row, button, pill, emptyState, kv } from "./ui";
@@ -156,10 +156,26 @@ function paintState(snap: LearningSnapshot): void {
   facts.add("Lessons", `${snap.lessons.active} in use · ${snap.lessons.candidate} waiting · ` +
                        `${snap.lessons.retired} retired`);
   const failures = snap.experiences.failure ?? 0;
-  const pending = snap.experiences.unreflected_failures ?? 0;
+  const pending = snap.experiences.pending_reviews ?? snap.experiences.unreflected_failures ?? 0;
   facts.add("Experiences", `${snap.experiences.success ?? 0} succeeded · ${failures} failed` +
                            (pending ? ` · ${pending} not yet reflected on` : ""),
             pending && !llm.enabled ? "warn" : undefined);
+  const review = snap.review;
+  if (review) {
+    const retry = review.next_attempt_at
+      ? Math.max(0, Math.ceil(review.next_attempt_at - Date.now() / 1000)) : 0;
+    const message = review.state === "reviewing" ? "Reviewing experiences in the background"
+      : review.state === "retrying" ? `Review delayed; retrying automatically in ${retry}s`
+      : review.state === "disabled" ? "Waiting for a configured review model"
+      : review.automatic ? "Watching for completed work; checks pending experiences every 30s"
+      : "Starts automatically with Jarvis";
+    facts.add("Automatic review", message,
+      review.state === "retrying" || review.state === "disabled" ? "warn" : "ok");
+    if (review.last_completed_at) {
+      facts.add("Last review", new Date(review.last_completed_at * 1000).toLocaleString());
+    }
+    if (review.last_error) facts.add("Review issue", review.last_error, "warn");
+  }
   const empire = snap.empire;
   if (empire?.configured) {
     const last = empire.last_study;
@@ -250,6 +266,9 @@ async function reconcile(): Promise<void> {
   setUnavailable(false);
   showBanner(null);
   paintState(snap);
+  paintStudies(snap);
+  paintResearch(snap);
+  paintTrading(snap);
   paintPending(snap);
   paintActive(snap.active);
   paintSkills(snap.skills);
@@ -265,4 +284,148 @@ export function initLearning(): void {
 
 export function refreshLearning(): void {
   void reconcile();
+}
+
+function section(id: string, title: string): HTMLElement | null {
+  const body = byId("learning-body");
+  if (!body) return null;
+  let holder = byId(id);
+  if (!holder) {
+    holder = el("section", "learning-section");
+    holder.id = id;
+    body.prepend(holder);
+  }
+  holder.replaceChildren(el("h2", "", title));
+  return holder;
+}
+
+/** Self-study and the code changes it leads to. Questions, answers and
+ *  lesson text are local-model output: textContent only, via row()/kv(). */
+function paintStudies(snap: LearningSnapshot): void {
+  const study = snap.studies;
+  const auto = snap.auto_improve;
+  if (auto) {
+    const holder = section("learning-auto", "Automatic code changes");
+    if (holder) {
+      const facts = kv();
+      facts.add("State", auto.enabled ? (auto.running ? "running" : "stopped") : "off (JARVIS_AUTO_IMPROVE=0)");
+      facts.add("Pace", `${auto.started_last_hour} of ${auto.per_hour} runs this hour · ${auto.queued_count} waiting`);
+      holder.append(facts.root);
+      for (const item of auto.recent.slice(0, 6)) {
+        const r = row();
+        r.setTitle(item.title);
+        r.setSub(item.project);
+        r.setNote(item.error ? `could not start (${item.error})` : new Date(item.at * 1000).toLocaleTimeString());
+        holder.append(r.root);
+      }
+    }
+  }
+  if (!study) return;
+  const holder = section("learning-studies", "Self-study");
+  if (!holder) return;
+  const facts = kv();
+  const c = study.counts;
+  facts.add("Workers", study.enabled ? `${study.running ? "running" : "stopped"} · ${study.workers} at once` : "off");
+  facts.add("Studies", `${c.done} answered · ${c.running} in progress · ${c.queued} queued · deepest ${c.deepest}`);
+  facts.add("This session", `${study.studied_this_session} answered · ${study.spawned_this_session} new questions · ${study.lessons_this_session} lessons`);
+  if (study.last_error) facts.add("Issue", study.last_error, "warn");
+  holder.append(facts.root);
+  for (const item of study.now) {
+    const r = row();
+    r.setTitle(item.question);
+    r.setNote("studying now");
+    holder.append(r.root);
+  }
+  for (const item of study.recent.slice(0, 5)) {
+    const r = row();
+    r.setTitle(item.question);
+    r.setSub(item.answer);
+    r.setNote(`depth ${item.depth} · ${item.spawned} follow-ups${item.lesson_id ? ` · lesson ${item.lesson_id}` : ""}`);
+    holder.append(r.root);
+  }
+}
+
+function paintResearch(snap: LearningSnapshot): void {
+  const research = snap.research;
+  const body = byId("learning-body");
+  if (!body || !research) return;
+  let holder = byId("learning-research");
+  if (!holder) {
+    holder = el("section", "learning-section");
+    holder.id = "learning-research";
+    body.append(holder);
+  }
+  holder.replaceChildren(el("h2", "", "Autonomous market research"));
+  const facts = kv();
+  facts.add("Research loop", `${research.running ? research.phase : "stopped"} ? ${research.total} registered hypotheses`);
+  facts.add("Evidence", `${research.counts.confirmed ?? 0} forward-supported ? ${research.counts.rejected ?? 0} rejected`);
+  facts.add("Protocol", "Historical screening, then 30 nonoverlapping prospective paper signal baskets. Research does not place orders.");
+  if (research.last_error) facts.add("Research issue", research.last_error, "warn");
+  holder.append(facts.root);
+  for (const idea of research.hypotheses.slice(-6)) {
+    const item = row();
+    item.setTitle(idea.title);
+    item.setSub(idea.reason);
+    item.setNote(`${idea.status} ? forward ${idea.forward.n}/${idea.forward_target}`);
+    holder.append(item.root);
+  }
+}
+
+function paintTrading(snap: LearningSnapshot): void {
+  const data = snap.trading;
+  const body = byId("learning-body");
+  if (!body || !data) return;
+  let holder = byId("learning-trading");
+  if (!holder) {
+    holder = el("section", "learning-section"); holder.id = "learning-trading"; body.append(holder);
+  }
+  holder.replaceChildren(el("h2", "", "Trading accuracy and paper evidence"));
+  const facts = kv();
+  facts.add("Automatic review", `${data.running ? data.phase : "stopped"} | ${data.outcomes ?? "unknown"} cost-adjusted paper outcomes`);
+  if (data.last_error) facts.add("Review issue", data.last_error, "warn");
+  if (data.data_error) facts.add("Data issue", data.data_error, "warn");
+  if (data.paper_monitor?.issues.length) facts.add("Paper checks", data.paper_monitor.issues.join(", "), "warn");
+  facts.add("Event coverage", data.event_provider?.configured ? "Provider configured; each symbol and date interval must pass coverage checks" : "Provider not configured; missing event coverage blocks new paper fills", "warn");
+  if (data.paper) {
+    facts.add("Paper gateway", `${data.paper.mode} | ${data.paper.halted ? "entries halted" : "awaiting approved candidates"}`);
+    facts.add("Simulated cash", `$${data.paper.cash.toFixed(2)} | reserved $${data.paper.reserved_cash.toFixed(2)}`);
+  }
+  if (data.risk) {
+    facts.add("Portfolio coverage", data.risk.complete ? "Complete for supported positions" : "Incomplete - unknown exposures remain", data.risk.complete ? "ok" : "warn");
+    for (const [environment, group] of Object.entries(data.risk.groups)) {
+      facts.add(`${environment} exposure`, `equity $${group.equity.toFixed(0)} | known gross dollar delta $${group.known_gross_delta_dollars.toFixed(0)} | ${group.unknown_positions} unverified positions`);
+    }
+    facts.add("Unavailable accounts", String(data.risk.unavailable_accounts.length));
+  }
+  holder.append(facts.root);
+  if (data.paper) {
+    const halted = data.paper.halted;
+    holder.append(button(halted ? "Resume local paper entries" : "Halt local paper entries", async () => {
+      try { await setPaperHalt(!halted); say(halted ? "Local paper entries resumed." : "Local paper entries halted; exits remain active."); }
+      catch (error) { say(String(error)); }
+      await reconcile();
+    }));
+  }
+  for (const candidate of data.candidates.slice(0, 6)) {
+    const item = row();
+    item.setTitle(`${candidate.symbol} | ${candidate.instrument} | prospective candidate`);
+    item.setSub(candidate.payload.legs.map(leg => `${leg.side} ${leg.symbol}`).join(" / "));
+    item.setNote(`Full debit risk $${candidate.payload.risk_per_unit.toFixed(2)} per unit, plus costs. Registered ${new Date(candidate.created * 1000).toLocaleString()}`);
+    if (Date.now() / 1000 - candidate.created <= 300 && candidate.payload.risk_per_unit <= 498 && !data.paper?.halted) {
+      item.addTrail(button("Approve 1 local paper unit", async () => {
+        if (!window.confirm(`Approve one LOCAL PAPER experiment for ${candidate.symbol}? Full debit risk $${candidate.payload.risk_per_unit.toFixed(2)} plus assumed fees. This is unvalidated exploration. Data, event, lifecycle and liquidity checks can prevent a simulated fill.`)) return;
+        try { await approvePaperExperiment(candidate.id); say("Local paper experiment accepted. No broker order was placed."); }
+        catch (error) { say(String(error)); }
+        await reconcile();
+      }));
+    }
+    holder.append(item.root);
+  }
+  for (const assessment of data.assessments.slice(-8)) {
+    const item = row();
+    item.setTitle(`${assessment.strategy} | ${assessment.instrument} | ${assessment.regime}`);
+    item.setSub(`${assessment.action}: ${assessment.reasons.join(", ") || "evidence criteria met for paper only"}`);
+    item.setNote(`${assessment.stats.n} independent samples | mean ${assessment.stats.net_mean.toFixed(3)}R | ${assessment.drift ? "deterioration detected" : "no deterioration flag"}`);
+    holder.append(item.root);
+  }
 }

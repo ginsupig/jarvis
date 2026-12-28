@@ -57,9 +57,9 @@ this presents as "the UI is up but nothing works" rather than as an error.
   same projects without it (`learning_store.baseline`), merges lessons into
   strategies, and writes and repairs Python skills under sandboxed tests
   (`sandbox.py`). State is `learning_store.py` (SQLite, in jarvis.db).
-  The local model only ever proposes: nothing it writes is used until the
-  user approves it, except run lessons on trial under
-  `JARVIS_LEARNING_AUTO_APPLY` that pass `looks_risky`
+  Under `JARVIS_LEARNING_AUTO_APPLY` nothing waits for approval except text
+  `looks_risky` flags (see the variable below); with it off, nothing the local
+  model writes is used until the user approves it
 - **The web boundary** (`web_auth.py`): one ASGI gate above the router.
   Every WebSocket handshake and every state-changing request must carry
   either an `Origin` JARVIS serves from (localhost/127.0.0.1/[::1] on the
@@ -137,7 +137,8 @@ arbitrary LLM and file content, so everything goes through
   downscaled `screencapture` the brain sees as an MCP image block. Captured
   only on a turn the user drove, never persisted, never on a timer
 - `repo_read.py` — Cheap, model-free reading of a repository (no `claude`
-  subprocess)
+  subprocess). `edit_file` / `write_file` (server.py) write through the same
+  `resolve_within` walls, atomically
 - `project_maker.py` — Creates a new project directory from a spoken name,
   path-validated against the projects root
 - `work_mode.py` — Vestigial. `is_casual_question` is imported by `server.py`
@@ -305,10 +306,23 @@ JARVIS builds**. It is only this repository's own copies that are gone.
   (swallowed exceptions, no timeout, keys in code — location only). Parses
   with `ast`, never runs or writes bot code. Tool `bot_audit`; after each
   close new weaknesses go to bot_audits and are announced once
-- `JARVIS_LEARNING_AUTO_APPLY` (optional, default off) — put reflected run
-  lessons on trial without approval, and adopt improved versions of approved
-  skills that pass their full suite and gain no new module. Brain lessons and
-  new skills always wait for the user
+- `JARVIS_LEARNING_AUTO_APPLY` (optional, default off) — nothing waits for
+  approval: run lessons go on trial, brain and trading lessons are adopted at
+  once (`_may_adopt`; LESSONS.md rewritten), new skills that pass all their
+  tests are put in use, and improved skills that pass the old suite are
+  adopted (a new capability or rejected input is only noted on the version).
+  Only text `looks_risky` flags still waits. The user chose this 2026-11-21
+- `JARVIS_CURIOSITY` (default on), `JARVIS_CURIOSITY_WORKERS` (3),
+  `JARVIS_CURIOSITY_FRONTIER` (2000), `JARVIS_CURIOSITY_PAUSE_SEC` (1) —
+  `curiosity.py`, self-study: concurrent workers answer queued questions
+  (`learning_studies`), and each answer spawns follow-ups and may yield a
+  `study` lesson (on trial at once under auto-apply). Tests: off (conftest)
+- `JARVIS_AUTO_IMPROVE` (default on), `JARVIS_AUTO_IMPROVE_PER_HOUR` (4),
+  `JARVIS_AUTO_IMPROVE_CONCURRENT` (1) — `auto_improve.py`: study lessons and
+  bot_audit weaknesses become runs (origin `auto-improve`) that commit one
+  revertable `jarvis-auto:` commit after tests pass; bot fixes run in
+  `runtime/sources/<bot>`, paper only, never the guard/config/keys. State in
+  `<data dir>/auto_improve.json`. Tests: off (conftest)
 - `JARVIS_SATURDAY_AUDIT` (default on), `JARVIS_SATURDAY_AUDIT_AT` (07:00
   local) — `saturday_audit.py`: every Saturday (Sunday catch-up; nothing new
   starts once the week begins) one run per bot, one at a time (origin
@@ -320,6 +334,10 @@ JARVIS builds**. It is only this repository's own copies that are gone.
   branch, never pushed; report `<data>/saturday_audit/<saturday>/<bot>.md`,
   then SUMMARY.md and one posted line. The user chose this 2026-12-27.
   Tests: off (conftest)
+- `JARVIS_UNTRUSTED_GATE` (default off since 2026-11-21, the user's choice) —
+  `1` restores the turn taint gate and the user-turn origin gate for
+  `CODE_CHANGING_TOOLS` (edit_file, write_file, spawn_run, start_build).
+  Memory writers keep their session gate regardless. Tests: on (conftest)
 - `JARVIS_EMPIRE_URL` / `JARVIS_EMPIRE_OUTCOMES` / `JARVIS_EMPIRE_STUDY_MIN`
   (optional) — MegaEmpire's dashboard, its bots' outcome logs (comma
   separated, `name=path` allowed), and how often to re-read them (default 15
@@ -366,3 +384,64 @@ needs the network, a real window, or a real `claude`, mark it.
   `usage_store.py`, `learning_store.py`);
   long-term memory is plain Markdown files instead (`jarvis_memory.py`) —
   the user edits it directly, so it is never a database
+
+## MegaEmpire / JARVIS — Continuous Improvement Directive
+
+Your objective is to continuously improve the reliability, intelligence,
+adaptability and risk-adjusted performance of the entire MegaEmpire trading
+fleet.
+
+Research authoritative sources, academic publications and established
+open-source implementations.
+
+### Priorities
+
+- Market regime detection and prediction.
+- Dynamic selection and allocation across all 12 trading bots.
+- Online learning and concept drift detection.
+- Alternative data and sentiment analysis.
+- Strategy performance attribution by market regime.
+- Overnight and after-hours predictive signals.
+- Cross-sector rotation and relative strength.
+- Execution quality, slippage and transaction costs.
+- Portfolio optimization and correlation management.
+- Autonomous diagnostics and incident resolution.
+- Telegram reporting and runtime observability.
+- Nightly retraining and model evaluation.
+
+### Process for each proposed improvement
+
+1. Identify the existing weakness.
+2. Research credible solutions.
+3. Record sources and supporting evidence.
+4. Develop a testable hypothesis.
+5. Implement in an isolated research branch.
+6. Run unit tests, regression tests and walk-forward backtests.
+7. Compare against the existing baseline using identical conditions.
+8. Validate out-of-sample performance and realistic trading costs.
+9. Reject improvements that introduce overfitting or unacceptable risk.
+10. Record findings in the JARVIS research and learning database.
+
+### Reference projects to study first
+
+- [Microsoft RD-Agent](https://github.com/microsoft/RD-Agent) — automated
+  research and development, including quantitative factor discovery.
+  Particularly relevant to JARVIS's autonomous research ambitions.
+- [Microsoft Qlib](https://github.com/microsoft/qlib) — financial forecasting,
+  adaptive modeling, concept drift and quantitative research workflows.
+- [QuantConnect LEAN](https://github.com/QuantConnect/Lean) — execution
+  architecture, portfolio management, brokerage integration and realistic
+  backtesting.
+- [FinRL](https://github.com/AI4Finance-Foundation/FinRL) — reinforcement
+  learning experiments for adaptive trading and portfolio allocation.
+- [River](https://github.com/online-ml/river) — incremental learning,
+  real-time model adaptation and detection of deteriorating predictive
+  performance.
+
+### Boundaries
+
+- Operate autonomously within the research, testing and paper-trading
+  environment.
+- Do not bypass risk controls, expose credentials, modify live execution
+  permissions or promote unvalidated models to live trading.
+- Prioritize measurable improvements over unnecessary code generation.

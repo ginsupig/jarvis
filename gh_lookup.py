@@ -27,6 +27,7 @@ No new dependency: `gh`, `asyncio` and `json`.
 from __future__ import annotations
 
 import asyncio
+import claude_env
 import base64
 import json
 import logging
@@ -133,11 +134,8 @@ async def _run_gh(args: list[str], timeout: float) -> tuple[int, str, str]:
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except (asyncio.TimeoutError, TimeoutError):
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
+    except (asyncio.CancelledError, asyncio.TimeoutError):
+        await claude_env.cancel_process(proc)
         raise
     return (proc.returncode or 0,
             out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))

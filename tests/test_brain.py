@@ -47,7 +47,7 @@ def test_command_has_exact_flags(tmp_path, monkeypatch):
     assert cmd[2:] [:6] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
     assert "--include-partial-messages" in cmd
     assert cmd[cmd.index("--model") + 1] == "opus"
-    assert cmd[cmd.index("--effort") + 1] == "low"
+    assert cmd[cmd.index("--effort") + 1] == "medium"
     assert cmd[cmd.index("--name") + 1] == "jarvis"
     assert cmd[cmd.index("--setting-sources") + 1] == "project"
     assert "--strict-mcp-config" in cmd
@@ -70,7 +70,8 @@ def test_command_has_exact_flags(tmp_path, monkeypatch):
         "mcp__jarvis__usage_status,mcp__jarvis__connections,"
         "mcp__jarvis__enable_session_inbox,"
         "mcp__jarvis__repo_overview,mcp__jarvis__search_repo,"
-        "mcp__jarvis__read_file,mcp__jarvis__open_in_editor,"
+        "mcp__jarvis__read_file,mcp__jarvis__edit_file,mcp__jarvis__write_file,"
+        "mcp__jarvis__open_in_editor,"
         "mcp__jarvis__remember,mcp__jarvis__recall,"
         "mcp__jarvis__project_note,mcp__jarvis__write_journal,"
         "mcp__jarvis__learning_status,mcp__jarvis__approve_learning,"
@@ -543,7 +544,7 @@ def test_spec_defaults_are_the_spec_defaults(tmp_path):
     """The suite overrides every timing knob; pin the shipped values here."""
     import brain
     cfg = brain.BrainConfig(home=tmp_path)
-    assert (cfg.model, cfg.effort) == ("sonnet", "low")
+    assert (cfg.model, cfg.effort) == ("sonnet", "medium")
     assert cfg.turn_timeout == 90.0 and cfg.warmup_timeout == 45.0
     assert cfg.max_restarts == 3 and cfg.restart_window == 300.0
     assert cfg.rate_limit_default_sec == 300.0

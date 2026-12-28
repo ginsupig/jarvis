@@ -375,10 +375,14 @@ class AlpacaData:
 
     def __init__(self, key_id: str, secret: str, client: httpx.Client | None = None):
         self._headers = {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret}
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=30)
         self.data_url = os.getenv("APCA_DATA_BASE_URL", self.DATA_URL).rstrip("/")
         trading = os.getenv("APCA_API_BASE_URL", self.TRADING_URL).rstrip("/")
         self.trading_url = trading[:-3] if trading.endswith("/v2") else trading
+
+    def close(self):
+        if self._owns_client: self._client.close()
 
     def _get(self, url: str, params: dict) -> dict | list:
         try:

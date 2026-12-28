@@ -92,14 +92,23 @@ does not follow the app there. Move it to `/Applications` and relaunch.
 error `-1728` / "not allowed assistive access") without ever triggering the
 permission prompt itself, and its remedy text carries this same guidance.
 
-## `FISH_API_KEY` is genuinely required — there is no fallback voice
+## Free local neural speech: Kokoro
 
-`tts.py` calls the Fish Audio API directly; if the key is missing or empty,
-`synthesize_chunk` simply returns `None` — no error, no local TTS, no
-built-in voice of any kind. Without a real key from
-[fish.audio](https://fish.audio/), JARVIS has no voice at all, which reads
-to a new user as "it's just broken." This is the one piece of setup that
-cannot be skipped or worked around.
+Fish Audio is optional. Run `python scripts/setup_kokoro.py` to install the
+isolated `.kokoro-venv` and verified model assets under `data/voices/kokoro`.
+Set `JARVIS_TTS_BACKEND=kokoro` for fully local speech with no API key;
+`JARVIS_KOKORO_VOICE=bm_george` is the default British voice and `bm_fable`
+is an alternative. Restart Jarvis after changing voice settings.
+
+`kokoro_tts.py` owns one persistent, bounded worker (`kokoro_worker.py`),
+keeping heavy dependencies out of the main environment. The worker uses CPU
+ONNX inference and returns PCM WAV through the existing speech scheduler.
+No model download or network request occurs during synthesis.
+
+`auto` prefers a configured Fish key, then installed Kokoro, then the basic
+Windows voice. Explicit `kokoro` does not silently use a cloud voice if local
+assets are missing. Preflight and `/api/settings/status` report local readiness;
+the settings screen skips Fish-key setup when a voice is already available.
 
 ## Connecting a service: one file, and it is not the one you'd guess
 

@@ -409,6 +409,26 @@ _FLEET_ROWS = (
 EXEMPT = {
     "saturday_audit.summarize": "Copies each audit run's own report file into SUMMARY.md on disk and posts only a count and that file's path; a run's status is a run_store enum. Nothing from a report is spoken or put in a prompt",
     "saturday_audit.tick": "Puts the bot's inbox (written by the user or Claude in the user's sessions) and bot_audit's evidence into an unattended audit brief; the user chose unattended weekly audits with live commits on 2026-12-27, each change one revertable jarvis-audit: commit",
+    "learning._may_adopt": "Reads a lesson's title and body only to run looks_risky over them; prints nothing. Adopting brain lessons without approval is the user's choice of 2026-11-21, and anything that reads like an instruction still waits",
+    "auto_improve.submit_lesson": "Puts a looks_risky-filtered local-model lesson into an unattended run brief, as format_for_run already does for trial lessons; the user chose automatic code changes on 2026-11-21, and each change is one revertable commit",
+    "curiosity._context": "Every question, answer and lesson title goes to the local model inside _fence as DATA, never spoken or put in a brain prompt",
+    "curiosity._keep_lesson": "Stores a local-model lesson only after looks_risky, as a runs-scope trial lesson scored and retired on outcomes like any reflected lesson",
+    "curiosity._study": "Stores the local model's answer in learning_studies; shown on the dashboard by textContent only, never spoken",
+    "server._auto_fix_bots": "Bot names are held to fleet.NAME_RE and function names to bot_audit.IDENT_RE; the weakness detail is bot_audit's own computed sentence",
+    "server._auto_spawn": "Composes a run prompt exactly as tool_spawn_run does (compose_run_prompt plus format_for_run); prints nothing to the user",
+    "server._queue_study_lesson": "Notes only the integer lesson id in the activity log; lesson text goes to auto_improve.submit_lesson, exempted above",
+    "server._recent_projects": "Run prompts are used only as text for similarity scoring when choosing a project; never printed, spoken or sent anywhere",
+    "live_evaluation.run": "Writes observed fixture responses only into an operator-selected JSON report; fixture text never enters a production prompt or spoken header",
+    "live_evaluation.serve": "Serves only disposable fixture tools; returned content is enclosed in an untrusted session-output block and cannot access live services",
+    "run_verification.evidence": "Tool result text is parsed into boolean checker evidence only; commands remain internal structured metadata and are never interpolated into a prompt or spoken header",
+    "trading_service.publish_assessments": "Computed metrics and bounded context labels enter reporting-only trading lessons; these lessons never enter run prompts, fleet policy, or broker orders",
+    "paper_gateway.submit": "The only returned text is a SHA-256 local paper order identifier from preregistered plan identity; exposure and quantity checks cannot submit broker orders",
+    "paper_gateway.close": "SQLite plan IDs form a deterministic SHA-256 local order identifier; no provider prose is printed or sent as an instruction",
+    "portfolio_risk.analyze": "Structured account risk JSON is dashboard textContent or inside trade_record untrusted wrapping; it cannot submit broker orders",
+    "trade_plan.confirmed_setups": "The spoken label is fixed prose plus the stored SHA-256 rule ID; model titles and rationale are never interpolated into advice",
+    "market_research._learn_result": "model title enters reporting-only trading lessons; never brain/run prompts or fleet policy",
+    "market_research.cycle": "prior model rules are JSON fenced in untrusted discovery_data and constrained to numeric DSL",
+    "market_research.describe": "returned only through server tool untrusted wrapper; market_brief taints the turn",
     "learning._activate": _LEARNING_ROW,
     "learning._lesson_summary": _LEARNING_ROW,
     "learning._may_trial": _LEARNING_ROW,
@@ -416,7 +436,6 @@ EXEMPT = {
     "learning._store_reflected": _LEARNING_ROW,
     "learning.approve": _LEARNING_ROW,
     "learning.reevaluate": _LEARNING_ROW,
-    "learning.lessons_for_run": _LEARNING_ROW,
     "learning.run_skill": _LEARNING_ROW,
     "learning.reflect": _FOR_THE_LOCAL_MODEL,
     "learning.consolidate": _FOR_THE_LOCAL_MODEL,
@@ -427,6 +446,12 @@ EXEMPT = {
         "point of learning from a failure — but only into an experience row, "
         "which reaches nothing but the local model, and that inside a fence; "
         + _FOR_THE_LOCAL_MODEL),
+    "strategy_selection.rank_lessons": (
+        "builds retrieval documents from stored lesson fields for numerical ranking; "
+        "returns lesson dictionaries, never a model prompt or a spoken header. The "
+        "engine filters approval and scope before ranking, and format_for_run clips "
+        "selected advice before handing it to a run (test_strategy_selection.py "
+        "checks those boundaries)"),
     "learning.format_for_run": (
         "a lesson's title and body go into a spawned run's prompt, flattened to "
         "one line each and AFTER the user's verbatim request; only lessons the "
@@ -706,7 +731,7 @@ EXEMPT = {
     "fleet.sync": _FLEET_ROWS,
     "market.compose_brief": _MARKET_NUMBERS,
     "market.describe_regime": _MARKET_NUMBERS,
-    "server.tool_market_brief": _MARKET_NUMBERS,
+    "server.tool_market_brief": _MARKET_NUMBERS + " Research text is fenced and market_brief taints the turn.",
     # The hypothesis tournament. `name`, `status` and `reason` are columns of
     # its own debate_hypotheses table; a name is held to debate.NAME_RE before
     # it is stored, a status and reason are words debate.py and market.py chose.

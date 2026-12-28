@@ -151,15 +151,16 @@ def test_both_exits_are_scored_and_the_better_one_is_preferred_after_twenty():
     trade_plan.score_ideas(load=lambda sym: bars)
     t = trade_plan.track_record()
     assert t["exits"]["n"] == trade_plan.LEARN_MIN and t["exits"]["managed"] > t["exits"]["fixed"]
-    assert trade_plan.exit_preference() == "managed"
+    assert trade_plan.exit_preference() == ""  # gross retrospective bars cannot promote exits
     assert "managed exit" in trade_plan.describe_record()
 
 
 def test_the_verdict_never_says_full_size_without_an_edge():
     best = {"kind": "pullback", "rr": 3.0}
     strong = {"direction": "long", "edge": False, "score": 4}
-    assert "half your normal size" in trade_plan._verdict(strong, "long", best)
+    assert "abstain" in trade_plan._verdict(strong, "long", best)
     assert "I'd pass" in trade_plan._verdict(strong, "short", best)
-    assert "either way" in trade_plan._verdict({"direction": "", "edge": False, "score": 0}, "long", best)
-    assert "I'd take it" in trade_plan._verdict(dict(strong, edge=True), "long", best)
+    assert "pass" in trade_plan._verdict({"direction": "", "edge": False, "score": 0}, "long", best)
+    assert "abstain" in trade_plan._verdict(dict(strong, edge=True), "long", best)
+    assert "does not establish an options edge" in trade_plan._verdict(dict(strong,edge=True),"long",dict(best,selection={"action":"eligible_for_paper"}))
     assert "not a licensed adviser" in trade_plan.ADVICE_NOTE

@@ -60,3 +60,8 @@ AGENTS.md
 # Always local — never tracked in the parent repo.
 .claude/worktrees/
 # <!-- orcha:managed:end -->
+
+# Optional local Kokoro runtime and downloaded model assets
+.kokoro-venv/
+data/voices/
+data/voice-previews/

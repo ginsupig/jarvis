@@ -28,6 +28,7 @@ let statusSlot: HTMLElement | null = null;
 let dotSlot: HTMLElement | null = null;
 let elapsedDd: HTMLElement | null = null;
 let costDd: HTMLElement | null = null;
+let verificationDd: HTMLElement | null = null;
 
 function pane(): HTMLElement {
   return document.getElementById("detail")!;
@@ -48,6 +49,20 @@ function elapsedText(run: RunRow): string {
  * comparable measure of size, never as money spent. */
 function costText(run: RunRow): string {
   return run.cost_usd > 0 ? `$${run.cost_usd.toFixed(4)} if billed` : "—";
+}
+
+function verificationText(run: RunRow): string {
+  if (!run.acceptance_json) return "No task-specific checks requested";
+  if (!run.verification_json) return isActive(run) ? "Pending" : "Not evaluated";
+  try {
+    const proof = JSON.parse(run.verification_json);
+    if (proof.source !== "artifact_contract" || !Array.isArray(proof.checks)) return "Unavailable";
+    const checks = proof.checks.slice(0, 20).map((check: {path?: unknown; passed?: unknown}) =>
+      (check.passed === true ? "Passed: " : "Failed: ") +
+      (typeof check.path === "string" ? check.path.slice(0, 240) : "artifact"));
+    if (proof.require_tests) checks.push(proof.tests_passed === true ? "Tests passed" : "Passing tests not established");
+    return checks.join("; ");
+  } catch { return "Unavailable"; }
 }
 
 function bindAction(btn: HTMLButtonElement, run: RunRow): void {
@@ -83,6 +98,7 @@ export function notifyRunChanged(run: RunRow): void {
   }
   if (elapsedDd) elapsedDd.textContent = elapsedText(run);
   if (costDd) costDd.textContent = costText(run);
+  if (verificationDd) verificationDd.textContent = verificationText(run);
 }
 
 export function closeDetail(): void {
@@ -96,6 +112,7 @@ export function closeDetail(): void {
   dotSlot = null;
   elapsedDd = null;
   costDd = null;
+  verificationDd = null;
   pane().hidden = true;
   pane().replaceChildren();
 }
@@ -202,6 +219,7 @@ export async function openDetail(runId: string): Promise<void> {
   dotSlot = null;
   elapsedDd = null;
   costDd = null;
+  verificationDd = null;
 
   const host = pane();
   host.hidden = false;
@@ -232,11 +250,14 @@ export async function openDetail(runId: string): Promise<void> {
   const [costDt, costDdEl] = field("api equivalent", costText(run));
   elapsedDd = elapsedDdEl;
   costDd = costDdEl;
+  const [verificationDt, verificationDdEl] = field("completion checks", verificationText(run));
+  verificationDd = verificationDdEl;
 
   const dl = el("dl", "kv");
   dl.append(
     elapsedDt, elapsedDdEl,
     costDt, costDdEl,
+    verificationDt, verificationDdEl,
     ...field("tokens", `in ${run.input_tokens} / out ${run.output_tokens} / cache ${run.cache_read_tokens}`),
     ...field("model", run.model || "—"),
     ...field("session", run.id),

@@ -1,0 +1,2 @@
+# Optional isolated voice environment; not Jarvis main requirements.
+kokoro-onnx==0.6.1

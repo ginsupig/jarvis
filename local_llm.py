@@ -3,7 +3,7 @@ speaks: Ollama (`/v1`), LM Studio, llama.cpp's `llama-server`, vLLM.
 
 This is the learning system's own model and nothing else's. The voice path
 stays on Claude Code (brain.py); what runs here is the slow, private,
-free-to-call thinking that turns a failed run into a lesson, merges lessons
+free-to-call thinking that turns run experiences into candidate lessons, merges lessons
 into strategies, and writes and repairs skills. None of it is on the
 microphone's critical path, so a slow model costs nothing but patience.
 
@@ -18,6 +18,7 @@ httpx is already a dependency; nothing new is added.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -53,6 +54,8 @@ class LocalLLM:
         try:
             timeout = float(os.getenv("JARVIS_LOCAL_LLM_TIMEOUT", "") or DEFAULT_TIMEOUT_SEC)
         except ValueError:
+            timeout = DEFAULT_TIMEOUT_SEC
+        if not math.isfinite(timeout) or timeout <= 0:
             timeout = DEFAULT_TIMEOUT_SEC
         return cls(
             base_url=(os.getenv("JARVIS_LOCAL_LLM_URL") or DEFAULT_BASE_URL).rstrip("/"),
@@ -115,8 +118,12 @@ class LocalLLM:
         try:
             async with self._client() as client:
                 response = await client.get("/models")
-            models = [m.get("id") for m in response.json().get("data", [])
-                      if isinstance(m, dict)]
+            payload = response.json()
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(data, list):
+                return {"ok": False, "reason": "invalid model-list response"}
+            models = [m["id"] for m in data
+                      if isinstance(m, dict) and isinstance(m.get("id"), str)]
         except (httpx.HTTPError, ValueError, AttributeError) as e:
             return {"ok": False, "reason": f"unreachable ({type(e).__name__})"}
         return {"ok": response.status_code == 200, "models": models,

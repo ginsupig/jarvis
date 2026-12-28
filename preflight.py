@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Optional
 
 import claude_env
+import kokoro_tts
 import screen
 
 log = logging.getLogger("jarvis.preflight")
@@ -108,12 +109,11 @@ async def _run_subprocess(*args: str, timeout: float,
 
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.CancelledError:
+        await claude_env.cancel_process(proc)
+        raise
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-            await proc.communicate()
-        except Exception:
-            pass
+        await claude_env.cancel_process(proc)
         return -1, "", f"{args[0] if args else '?'} timed out after {timeout}s"
 
     return (
@@ -451,24 +451,25 @@ def _check_screen_recording_sync() -> Check:
 
 
 def _check_fish_api_key_sync() -> Check:
-    """FISH_API_KEY must be set or JARVIS has no voice -- except on Windows,
-    where the system voice stands in (a warning: it works, but not as him)."""
-    key = os.environ.get("FISH_API_KEY", "").strip()
-    if key and key != "your-fish-audio-api-key-here":
+    """Check the selected voice without requiring a cloud key for local speech."""
+    choice = os.environ.get("JARVIS_TTS_BACKEND", "auto").strip().lower()
+    backend = kokoro_tts.select_backend(
+        os.environ.get("FISH_API_KEY", "").strip(), sys.platform == "win32",
+        os.environ.get("JARVIS_WINDOWS_TTS", "true").lower() not in ("0", "false", "no"))
+    if backend == "kokoro":
+        return Check(name="fish_api_key", status=STATUS_OK,
+                     message="Local Kokoro neural speech is ready; no Fish Audio key is needed.")
+    if backend == "fish":
         return Check(name="fish_api_key", status=STATUS_OK, message="FISH_API_KEY is set.")
-    if sys.platform == "win32" and os.environ.get("JARVIS_WINDOWS_TTS", "true").lower() not in ("0", "false", "no"):
-        return Check(
-            name="fish_api_key",
-            status=STATUS_WARN,
-            message="FISH_API_KEY is not set; speaking with the Windows system voice.",
-            remedy="For the JARVIS voice, get a Fish Audio API key from fish.audio and set FISH_API_KEY in .env.",
-        )
-    return Check(
-        name="fish_api_key",
-        status=STATUS_FAIL,
-        message="FISH_API_KEY is not set.",
-        remedy="Get a Fish Audio API key from fish.audio and set FISH_API_KEY in .env.",
-    )
+    if backend == "windows":
+        return Check(name="fish_api_key", status=STATUS_WARN,
+                     message="Using the Windows system voice.",
+                     remedy="For free local neural speech, run scripts/setup_kokoro.py and restart Jarvis.")
+    if choice == "off":
+        return Check(name="fish_api_key", status=STATUS_OK, message="Speech is disabled by configuration.")
+    return Check(name="fish_api_key", status=STATUS_FAIL,
+                 message="The selected speech backend is not configured or its files are missing.",
+                 remedy="Install local Kokoro with scripts/setup_kokoro.py, or configure a Fish Audio key.")
 
 
 def _check_utf8_mode_sync() -> Check:

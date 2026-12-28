@@ -49,6 +49,11 @@ from typing import Optional
 
 import market
 import options
+import trading_quality
+import trading_pricing
+import trading_events
+import trading_store
+import trading_selection
 
 log = logging.getLogger("jarvis.trade_plan")
 
@@ -139,19 +144,21 @@ def levels(s: market.Series, price: float, opt: dict | None = None) -> dict:
 # ── bias ────────────────────────────────────────────────────────────────────
 
 def confirmed_setups(symbol: str, horizon_days: int = 20) -> list[dict]:
-    """Confirmed patterns that fired on this symbol and are still inside their horizon."""
-    with closing(market._connect()) as conn:
-        status = {r["name"]: r["status"] for r in conn.execute("SELECT name, status FROM market_patterns")}
-        rows = [dict(r) for r in conn.execute(
-            "SELECT pattern, day, direction, horizon FROM market_signals WHERE symbol=? "
-            "ORDER BY day DESC LIMIT 40", (symbol,))]
-    cutoff = (date.today() - timedelta(days=horizon_days * 2)).isoformat()
+    """Only preregistered prospective support can contribute a stock signal edge."""
+    import market_research
+    try: registered = market_research.registry()
+    except Exception: return []
+    data = series_for(symbol)
+    if data is None: return []
     out = []
-    for r in rows:
-        p = market.PATTERNS_BY_NAME.get(r["pattern"])
-        if p and status.get(r["pattern"]) == market.CONFIRMED and r["day"] >= cutoff:
-            out.append({"pattern": p.name, "label": p.label, "day": r["day"],
-                        "direction": r["direction"], "horizon": r["horizon"]})
+    for row in registered:
+        evidence = row['evidence']
+        decision = evidence.get('forward_decision') or {}
+        if row['protocol'] != market_research.VERSION or row['status'] != 'confirmed': continue
+        if decision.get('status') != 'confirmed' or decision.get('sample_n',0) < evidence['forward_target']: continue
+        if market_research.fires(row['spec'],data,len(data)-1):
+            out.append(dict(pattern=row['id'],label='prospective rule '+row['id'][:12],day=data.days[-1],
+                            direction=1 if row['spec']['direction']=='long' else -1,horizon=row['spec']['horizon']))
     return out
 
 
@@ -205,13 +212,8 @@ def fill_chance(e: dict, price: float, near: float) -> float:
 
 
 def learned_r(style: str) -> dict[str, float]:
-    """Average R by entry kind, for kinds with LEARN_MIN finished suggestions."""
-    try:
-        groups = track_record()["groups"]
-    except Exception:
-        return {}
-    return {key.split(" ")[1]: g["r"] / g["n"] for key, g in groups.items()
-            if key.startswith(style + " ") and "edge" not in key and g["n"] >= LEARN_MIN}
+    """Legacy gross daily-bar outcomes cannot steer cost-adjusted decisions."""
+    return {}
 
 
 def exit_plan(e: dict, side: int, a: float, style: str, hold: int) -> dict:
@@ -284,45 +286,46 @@ def value_at(c: dict, move: float, days: float) -> float:
 
 
 def option_choice(src, symbol: str, p: dict, opt: dict, today: date | None = None) -> dict:
-    """The contract (or debit spread) to express the plan's best entry."""
+    """Exact option legs, full premium risk and model-labelled repricing."""
     today = today or market.to_et(datetime.now(timezone.utc)).date()
-    cfg = STYLES[p["style"]]
-    lo, hi = cfg["dte"]
-    exps = [e for e in src.expirations(symbol) if lo <= options._dte(e, today) <= hi]
-    if not exps:
-        return {"why": f"no expiration between {lo} and {hi} days"}
-    target_dte = (lo + hi) / 2 if p["style"] == "swing" else lo
-    exp = min(exps, key=lambda e: abs(options._dte(e, today) - target_dte))
-    chain = opt["chains"].get(exp) or src.chain(symbol, exp)
-    kind = "call" if p["direction"] == "long" else "put"
-    want = cfg["delta"] if kind == "call" else -cfg["delta"]
-    pool = [c for c in chain if c["type"] == kind and _liquid(c)]
-    if not pool:
-        return {"why": f"no {kind} on {exp} with a tight spread and open interest"}
-    c = min(pool, key=lambda c: abs(c["delta"] - want))
-    best, spot = p["best"], opt["spot"]
-    held = 0 if p["style"] == "day" else min(5, p["hold"])
-    at_entry = value_at(c, best["entry"] - spot, 0)
-    at_stop = value_at(c, best["stop"] - spot, held)
-    at_t1 = value_at(c, best["targets"][0] - spot, held)
-    out = {"expiration": exp, "dte": options._dte(exp, today), "type": kind, "strike": c["strike"],
-           "symbol": c["symbol"], "bid": c["bid"], "ask": c["ask"], "mid": round(c["mid"], 2),
-           "delta": round(c["delta"], 2), "theta": round(c["theta"] or 0, 3), "iv": c["iv"],
-           "oi": c["oi"], "at_entry": round(at_entry, 2), "at_stop": round(at_stop, 2),
-           "at_t1": round(at_t1, 2),
-           "breakeven": round(c["strike"] + c["mid"] if kind == "call" else c["strike"] - c["mid"], 2),
-           "risk_per": round((at_entry - at_stop) * 100, 2)}
-    if options.richness(opt) == "rich":
-        t1 = best["targets"][0]
-        shorts = [x for x in chain if x["type"] == kind and x["mid"] and x["bid"]
-                  and (x["strike"] - c["strike"]) * (1 if kind == "call" else -1) > 0]
+    cfg = STYLES[p['style']]
+    lo,hi = cfg['dte']
+    expirations = [e for e in src.expirations(symbol) if lo <= options._dte(e,today) <= hi]
+    if not expirations: return {'why': f'no expiration between {lo} and {hi} days'}
+    exp = min(expirations,key=lambda e:abs(options._dte(e,today)-((lo+hi)/2 if p['style']=='swing' else lo)))
+    chain = opt['chains'].get(exp) or src.chain(symbol,exp)
+    kind = 'call' if p['direction']=='long' else 'put'
+    want = cfg['delta']*(1 if kind=='call' else -1)
+    pool = [c for c in chain if c['type']==kind and _liquid(c) and trading_quality.number(c.get('iv')) is not None and c['iv']>0]
+    if not pool: return {'why':'no liquid contract with observed volatility'}
+    c = min(pool,key=lambda c:abs(c['delta']-want))
+    import trading_contracts
+    trading_contracts.enrich({c['symbol']:c})
+    best,spot = p['best'],opt['spot']
+    remaining = options._dte(exp,today)
+    # Calendar-day scenario assumption is stated, not a claim about trade timing.
+    elapsed = min(remaining,max(1,math.ceil(p['hold']*7/5)))
+    def reprice(price,days):
+        return trading_pricing.lattice(price,c['strike'],max(0,remaining-days)/365,0.0,c['iv'],0.0,kind,american=c.get('exercise_style')!='european')
+    at_entry,at_stop,at_t1 = reprice(best['entry'],0),reprice(best['stop'],elapsed),reprice(best['targets'][0],elapsed)
+    out = dict(expiration=exp,dte=remaining,type=kind,strike=c['strike'],symbol=c['symbol'],
+        bid=c['bid'],ask=c['ask'],mid=c['mid'],delta=c['delta'],theta=c['theta'],iv=c['iv'],oi=c['oi'],
+        at_entry=round(at_entry,2),at_stop=round(at_stop,2),at_t1=round(at_t1,2),
+        breakeven=c['strike']+c['ask'] if kind=='call' else c['strike']-c['ask'],
+        risk_per=round(c['ask']*100,2),model_stop_loss=max(0,(c['ask']-at_stop)*100),
+        legs=[dict(symbol=c['symbol'],side='buy')],quote_quality=trading_quality.quote_report(c),
+        contract_quality=trading_quality.contract_report(c),scenario_quote=c,
+        scenarios=trading_pricing.scenarios(c,spot,today.isoformat(),days=(0,min(7,remaining))),
+        lifecycle=trading_events.lifecycle(c,'buy',spot,today.isoformat(),(today+timedelta(days=elapsed)).isoformat()) if options.OCC_RE.fullmatch(c['symbol']) else {'clear':False,'warnings':['unsupported_contract_identifier']})
+    if options.richness(opt)=='rich':
+        shorts=[x for x in chain if x['type']==kind and _liquid(x) and (x['strike']-c['strike'])*(1 if kind=='call' else -1)>0]
         if shorts:
-            short = min(shorts, key=lambda x: abs(x["strike"] - t1))
-            cost = c["mid"] - short["mid"]
-            width = abs(short["strike"] - c["strike"])
-            if 0 < cost < width:
-                out["spread"] = {"short_strike": short["strike"], "cost": round(cost, 2),
-                                 "max_gain": round(width - cost, 2), "width": width}
+            short=min(shorts,key=lambda x:abs(x['strike']-best['targets'][0]))
+            cost=c['ask']-short['bid'];width=abs(short['strike']-c['strike'])
+            if 0<cost<width:
+                out['spread']=dict(short_strike=short['strike'],cost=cost,max_gain=width-cost,width=width,
+                                   short_symbol=short['symbol'],max_loss_per_spread=cost*100,
+                                   legs=[dict(symbol=c['symbol'],side='buy'),dict(symbol=short['symbol'],side='sell')])
     return out
 
 
@@ -506,14 +509,8 @@ def track_record() -> dict:
 
 
 def exit_preference() -> str:
-    """'managed' or 'fixed' once LEARN_MIN suggestions have both scores; '' before."""
-    try:
-        ex = track_record().get("exits")
-    except Exception:
-        return ""
-    if not ex or ex["n"] < LEARN_MIN:
-        return ""
-    return "managed" if ex["managed"] > ex["fixed"] else "fixed"
+    """No adaptive exit promotion from uncosted, retrospectively scored bars."""
+    return ''
 
 
 def describe_record() -> str:
@@ -553,11 +550,13 @@ def _regime_and_spy() -> tuple[str, Optional[market.Series]]:
 def current_price(symbol: str, s: market.Series, src=None) -> tuple[float, str]:
     if src is not None:
         try:
-            px = src.quote(symbol)
-            if px:
-                return px, "live" if src.realtime else "delayed"
-        except Exception:
-            pass
+            if hasattr(src,'quotes'):
+                quote=src.quotes([symbol]).get(symbol,{})
+                if trading_quality.quote_report(quote)['executable']:
+                    return (quote['bid']+quote['ask'])/2, 'timestamp-checked bid/ask midpoint'
+            px=src.quote(symbol)
+            if px: return px, 'source price; freshness unverified'
+        except Exception: pass
     intraday = market.load_bars("15Min", [symbol]).get(symbol) or []
     if intraday:
         return intraday[-1]["c"], "15 minutes delayed"
@@ -573,6 +572,18 @@ def _contracts(risk_dollars: float | None, per: float) -> str:
 
 
 def suggest(symbol: str, direction: str = "", style: str = "swing", instrument: str = "both",
+            risk_dollars: float | None = None, src=None, client=None, save: bool = True) -> str:
+    owned = src is None
+    src = src if src is not None else (options.source() if options.enabled() else None)
+    try:
+        return _suggest(symbol,direction,style,instrument,risk_dollars,src,client,save)
+    finally:
+        if owned and src:
+            close=getattr(src,'close',None)
+            if close: close()
+
+
+def _suggest(symbol: str, direction: str = "", style: str = "swing", instrument: str = "both",
             risk_dollars: float | None = None, src=None, client=None, save: bool = True) -> str:
     style = style if style in STYLES else "swing"
     s = series_for(symbol, client)
@@ -609,24 +620,42 @@ def suggest(symbol: str, direction: str = "", style: str = "swing", instrument: 
         lines.append("No trade from me: the trend, the market and the patterns don't agree. "
                      "If you want a side anyway, ask for the long or the short plan.")
         return "\n".join(lines)
+    quality = trading_quality.bars_report([dict(t=s.days[i],o=s.o[i],h=s.h[i],l=s.l[i],c=s.c[i],v=s.v[i]) for i in range(len(s))], market.get_state("studied_day"))
+    if not quality["valid"]:
+        return "Trade planning abstained: daily history failed validation (" + ", ".join(quality["issues"]) + ")."
     p = plan(s, price, chosen, style, opt, risk_dollars, learned_r(style))
+    oc = None
+    instruments = ['stock','option','debit_spread'] if instrument=='both' else ['option','debit_spread'] if instrument=='options' else ['stock']
+    candidates = [dict(strategy=style+':'+entry['kind']+':'+chosen,regime=regime,instrument=asset)
+                  for entry in p['entries'] if entry['ok'] for asset in instruments]
+    selection = trading_selection.choose(candidates,time.time())
+    selected = selection.get('selected')
+    if selected:
+        entry_kind=selected['strategy'].split(':')[1]
+        p['best']=next(entry for entry in p['entries'] if entry['kind']==entry_kind)
+    p['best']['selection']=selected['result'] if selected else {'action':'abstain'}
+    if not selected:
+        lines.append('Strategy selector: no trade. Net expectancy and calibrated prospective probabilities have not passed all evidence criteria for this context.')
+    else:
+        evidence=selected['result']
+        lines.append(f"Strategy selector: local paper candidate only; {evidence['stats']['n']} nonoverlapping samples, mean net {evidence['stats']['net_mean']:+.3f}R. This is not a live-trading authorization.")
     word = "Buy" if chosen == "long" else "Sell short"
     best = p["best"]
     if best["ok"]:
         why = (f"my finished {best['kind']}s have averaged {best['learned_r']:+.2f}R"
-               if best["learned_r"] is not None else "most reward once the fill odds count")
+               if best["learned_r"] is not None else "highest geometric reward score; fill likelihood is an uncalibrated heuristic")
         lines.append(f"Best entry, the {best['kind']} ({why}): {word.lower()} with {best['how']}; "
                      f"stop {best['stop']:.2f}; targets {best['targets'][0]:.2f} then "
                      f"{best['targets'][1]:.2f}; reward {best['rr']:.1f} to 1"
-                     + (f", about {100 * best['fill']:.0f}% likely to fill" if best["kind"] != "market" else "")
-                     + (f"; {best['shares']} shares for your risk" if best.get("shares") else "") + ".")
+                     + (f", heuristic fill score {best['fill']:.2f} (not a probability)" if best["kind"] != "market" else "")
+                     + (f"; {best['shares']} shares by stop distance (gap losses can exceed that budget)" if best.get("shares") else "") + ".")
         lines.append(_exit_text(best, style, exit_preference()))
     for e in p["entries"]:
         if e is best and e["ok"]:
             continue
         lines.append(f"{'Other' if e['ok'] else 'Skip the'} {e['kind']}: {e['entry']:.2f}, stop "
                      f"{e['stop']:.2f}, {e['rr']:.1f} to 1"
-                     + (f", {100 * e['fill']:.0f}% to fill" if e["kind"] != "market" else "") + ".")
+                     + (f", heuristic fill score {e['fill']:.2f} (not a probability)" if e["kind"] != "market" else "") + ".")
     if not best["ok"]:
         lines.append("None of these pays enough for its risk; I'd wait for a better level.")
     if instrument in ("options", "both") and opt and best["ok"]:
@@ -640,15 +669,19 @@ def suggest(symbol: str, direction: str = "", style: str = "swing", instrument: 
             lines.append(
                 f"Options: the {oc['expiration']} {oc['strike']:g} {oc['type']} ({oc['dte']} days), "
                 f"{oc['bid']:.2f}/{oc['ask']:.2f}, delta {oc['delta']:.2f}, losing "
-                f"{abs(oc['theta']):.2f} a day; breakeven {oc['breakeven']:.2f}. By the greeks "
+                f"{abs(oc['theta'] or 0):.2f} theoretical theta per day; expiry breakeven {oc['breakeven']:.2f}. CRR scenarios "
                 f"~{oc['at_entry']:.2f} at the entry, {oc['at_t1']:.2f} at the first target, "
-                f"{oc['at_stop']:.2f} at the stop: ${oc['risk_per']:.0f} risk per contract"
-                + _contracts(risk_dollars, oc['risk_per']) + ".")
+                f"{oc['at_stop']:.2f} at the stop; zero rate/yield assumptions, constant IV. Full premium at risk ${oc['risk_per']:.0f} per contract, plus costs"
+                + _contracts(risk_dollars, oc['risk_per'] + 1.30) + ".")
             sp = oc.get("spread")
             if sp:
                 lines.append(f"Options are rich: the {oc['strike']:g}/{sp['short_strike']:g} {oc['type']} "
                              f"spread costs about {sp['cost']:.2f} to make up to {sp['max_gain']:.2f}.")
             lines.append(_option_exit_text(oc, best))
+            if not oc["quote_quality"]["executable"] or not oc["contract_quality"]["verified"]:
+                lines.append("Options are analysis only: quote freshness/feed or standard deliverable is unverified.")
+            if not oc["lifecycle"]["clear"]:
+                lines.append("Option lifecycle checks: " + ", ".join(oc["lifecycle"]["warnings"]) + ".")
     elif instrument in ("options", "both") and not opt:
         lines.append("Options: I couldn't read the chain just now.")
     if b["edge"]:
@@ -663,6 +696,14 @@ def suggest(symbol: str, direction: str = "", style: str = "swing", instrument: 
                    or market.to_et(datetime.now(timezone.utc)).date().isoformat(), p, b["edge"])
         except Exception:
             log.warning("could not record the suggestion", exc_info=True)
+    if save and best["ok"]:
+        try:
+            import trading_service
+            registered = trading_service.record_plan(symbol,p,regime,oc)
+            lines.append("Prospective paper candidates registered: " + ", ".join(identity[:12] for identity in registered) + ". No order was placed.")
+        except Exception:
+            log.warning("could not register prospective paper candidate",exc_info=True)
+    lines.append("Stock signal evidence is separate from options profitability. Legacy stock-bar records are gross simulations.")
     lines.append(ADVICE_NOTE)
     return "\n".join(lines)
 
@@ -701,18 +742,11 @@ def _option_exit_text(oc: dict, e: dict) -> str:
 
 
 def _verdict(b: dict, chosen: str, best: dict) -> str:
-    if b["direction"] != chosen:
-        lean = "leans the other way" if b["direction"] else "doesn't lean either way"
-        return (f"My call: I'd pass — the evidence {lean}. If you take it anyway, keep it small "
-                f"and keep the stop.")
-    if b["edge"]:
-        return (f"My call: I'd take it, at the {best['kind']} entry — the trend and a confirmed "
-                f"pattern agree.")
-    if best["rr"] >= 2.5 and abs(b["score"]) >= 3:
-        return (f"My call: take the {best['kind']} at half your normal size — trend and reward "
-                f"are good, but it isn't a tested edge yet.")
-    return (f"My call: marginal; if you take the {best['kind']}, use a quarter of your normal "
-            f"size — it isn't a tested edge.")
+    if b['direction'] != chosen:
+        return "My call: I'd pass; directional evidence does not agree with the requested side."
+    if not b['edge'] or best.get('selection',{}).get('action')!='eligible_for_paper':
+        return 'My call: abstain from an evidence-backed recommendation; this is an exploratory plan with no prospectively supported stock signal.'
+    return 'Prospectively supported stock signal and context-specific paper evidence; quote, portfolio and event checks still apply. This does not establish an options edge or authorize a live order.'
 
 
 def scan(style: str = "swing", limit: int = 3) -> str:

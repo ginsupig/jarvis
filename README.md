@@ -76,11 +76,17 @@ limit.](docs/images/dashboard-usage.png)
 *So the number that matters is not a dollar figure — it is how much of your
 subscription's two windows is gone. Fictional sample data.*
 
-**The one thing you pay for is [Fish Audio](https://fish.audio/)**, which
-gives JARVIS his voice. Be aware there is no fallback: `tts.py` returns
-nothing without `FISH_API_KEY`, so JARVIS goes silent and his replies appear
-as text in the browser instead. If you would rather use a different TTS, that
-is a small, well-isolated file to replace — see *Make it yours* below.
+**Speech can run locally for free with Kokoro.** Run
+`python scripts/setup_kokoro.py` to install its isolated CPU runtime and download
+verified model files (about 337 MiB). No speech API key is needed. Select
+`JARVIS_TTS_BACKEND=kokoro` in `.env`; the default British male voice is
+`bm_george`, with `bm_fable` available as an alternative. The model stays loaded
+between replies and works offline after installation. Speech generation speed
+depends on available CPU and memory.
+
+[Fish Audio](https://fish.audio/) remains an optional cloud voice. In `auto`
+mode, a configured Fish key takes precedence, then installed Kokoro, then the
+older Windows system voice. Choose `kokoro` explicitly to keep speech local.
 
 ## What he does
 
@@ -150,8 +156,9 @@ stuck is the CLI's own words, not a guess. Fictional sample data.*
   @anthropic-ai/claude-code` (2.1.224 or newer), then run `claude` once and
   log in. This is what JARVIS runs on.
 - **Python 3.11+** and **Node.js 18+**.
-- **A Fish Audio API key.** Required on macOS, where there is no fallback
-  voice. Optional on Windows, which falls back to the system voice.
+- **A speech backend.** Install free local Kokoro with
+  `python scripts/setup_kokoro.py`, or provide an optional Fish Audio key.
+  Windows also has a basic system-voice fallback.
 
 ## Setup
 
@@ -168,10 +175,12 @@ cd frontend && npm install && cd ..
 ```
 
 **Fill in the `.env`.** `.env.example` documents the lot; the short version is
-one required key and three optional ones:
+a local voice configuration and optional cloud credentials:
 
 ```env
-FISH_API_KEY=...            # required, no fallback
+JARVIS_TTS_BACKEND=kokoro   # free local speech after running setup_kokoro.py
+JARVIS_KOKORO_VOICE=bm_george # or bm_fable
+# FISH_API_KEY=...          # optional cloud speech; use backend=fish
 # JARVIS_BRAIN_MODEL=sonnet # optional: the brain's model
 # FISH_VOICE_ID=...         # optional: a different voice
 # USER_NAME=Tony            # optional: what he calls you
@@ -251,9 +260,9 @@ cd frontend; npm install; cd ..
     -keyout key.pem -out cert.pem -days 365 -nodes -subj "/CN=localhost"
 ```
 
-- **The Fish Audio key is optional.** Without one he speaks with the system's
-  own voice (Microsoft David by default) instead of going silent. It is not
-  the JARVIS voice, but it is free and it works offline. Pick another installed voice
+- **The Fish Audio key is optional.** Installed Kokoro supplies a local neural
+  voice. Without Kokoro, the Windows system voice (Microsoft David by default)
+  remains a basic offline fallback. Pick another installed system voice
   with `JARVIS_WINDOWS_VOICE=Microsoft Zira Desktop`, or turn the fallback off
   with `JARVIS_WINDOWS_TTS=false`. The placeholder key `.env.example` ships
   with counts as no key.
@@ -465,7 +474,7 @@ invariants hold throughout it:
 | Frontend | Vite + TypeScript + Three.js (voice UI), vanilla TS (dashboard) |
 | Communication | WebSocket — JSON messages, base64 MP3 audio |
 | Brain | One long-lived `claude -p` process, Sonnet by default, on your subscription |
-| Voice | Fish Audio, one request per sentence |
+| Voice | Local Kokoro or optional Fish Audio, natural phrase grouping |
 | System | AppleScript — Terminal, Chrome, notifications, screenshots (macOS); consoles, toasts, and user32/gdi32 for windows and screenshots (Windows) |
 | Storage | SQLite for runs and usage; plain Markdown for memory |
 
@@ -626,3 +635,240 @@ Inspired by the AI that started it all — Tony Stark's JARVIS.
 > with, endorsed by, or connected to Marvel Entertainment, The Walt Disney
 > Company, or any related entities. The JARVIS name and character are property
 > of Marvel Entertainment.
+
+
+## Stock and options accuracy upgrade
+
+Jarvis now separates market research, stock-bar simulations, exact-contract
+prospective evidence, and local paper execution. It does not place broker orders.
+The Learning dashboard shows the automatic review, portfolio coverage, paper cash,
+new candidates, context-specific evidence, deterioration flags, and blocked checks.
+Ask for a detailed trading record (`trade_record` with `detailed=true`) to inspect it.
+
+The upgrade includes:
+
+1. Account-isolated portfolio exposure, concentration, correlated-underlying checks,
+   dollar delta and signed Greeks where verified, and deterministic price/IV stresses.
+   Paper and live accounts are separate. Unavailable accounts and stale/unknown
+   instruments prevent a complete risk assessment. Stress results are not VaR.
+2. Finite OHLCV and chronological-bar checks; timestamp/feed/spread/size quote gates.
+   Receipt time is not quote time. Indicative prices cannot create executable fills.
+3. Immutable prospective plans with exact stock/option legs, frozen cost policy,
+   independent option outcomes, and reconciled P&L attribution.
+4. A local paper exchange using ask-side buys, bid-side sells, explicit latency,
+   slippage and commissions, shared displayed-liquidity participation, partial units,
+   and atomic vertical spreads. These are conservative scenario assumptions, not
+   exchange queue simulation or verified broker fees.
+5. Full CRR lattice scenarios and a European Black-Scholes-Merton reference model.
+   ACT/365, constant IV, zero rate and continuous yield are disclosed assumptions;
+   discrete dividends are not modelled exactly. Repricing is not a price forecast.
+6. Versioned, expiring earnings/dividend/split coverage, early-assignment flags,
+   expiration checks, and exact deliverable/multiplier/style verification.
+7. Historical-only patterns and gross daily-bar records cannot grant a prospective
+   edge or promote exits. The planner uses the preregistered research standard.
+8. Strategy selection can abstain. It requires at least 30 nonoverlapping day
+   baskets, positive approximate net-expectancy interval, a positive recent sample,
+   and prior frozen probabilities that beat their frozen base-rate Brier benchmark.
+   Adaptive context comparisons remain exploratory and authorize paper use only.
+9. Automatic cost attribution, recent deterioration detection, and reporting-only
+   trading lessons. These lessons do not change fleet policy, live orders or risk.
+10. Durable local paper orders, reservations, idempotent approvals, restart recovery,
+    book/underlying limits and an entry halt that leaves exits available.
+
+`JARVIS_TRADING_ANALYTICS=0` disables the background service;
+`JARVIS_TRADING_AUTOSTART=0` prevents its startup. It checks paper work every 60s,
+refreshes account risk every five minutes, and checks optional event data hourly.
+No historical option outcomes are fabricated to populate the new record.
+
+The local paper account starts with simulated $100,000. The conservative debit
+risk limits are $500 per order, $1,000 per underlying and $5,000 across the book.
+It supports long stock, long standard calls/puts and same-expiration debit verticals;
+short stock, naked option shorts, adjusted contracts and expiry settlement are not
+simulated. Full stock investment or option debit is reserved; a stop is not a
+maximum-loss guarantee. The paper model assumes 0.65 USD per option leg per side,
+1 bp slippage (at least 0.01 USD per option), 500 ms latency and a 25% displayed-size
+participation cap. Policies are frozen in every registered candidate.
+
+Approve a recent candidate explicitly in Learning to run a one-unit local paper
+experiment. Unknown or failed quote/event/contract checks leave it unfilled.
+Approvals expire five minutes after registration; order retries cannot change
+quantity. Day plans require a verified exchange close (including early closes); a missing
+calendar blocks entry. Calendar-based exits are requested five minutes before the
+verified close, and new fills stop five seconds before the close. Exits are observed on polls, not continuously, so gaps and missed
+intraperiod touches remain limitations. No early exercise, assignment or expiration
+cash/share delivery is invented; missing closes require reconciliation.
+
+Optional `FINNHUB_API_KEY` enables provider earnings, dividend and split checks for
+watched paper plans; some endpoints require additional entitlement. A successful
+empty provider response means no *reported* events, not a guarantee that none will
+be announced. Missing/failed responses never become empty coverage. Coverage lasts
+at most 24h and corrections preserve earlier knowledge. You can supply dated,
+operator-attested source evidence with `POST /api/trading/events`; the server does
+not independently verify the contents of that submitted source.
+
+Tradier quotes retain bid/ask timestamps, sizes and Greek timestamps. Alpaca options
+default to indicative, analysis-only data; `JARVIS_OPTIONS_ALPACA_FEED=opra` requires
+OPRA entitlement and does not silently fall back on denial. Contract metadata is
+read with GET requests to Alpaca's paper contract endpoint using existing market
+credentials. Exact 100-share equity deliverables, multiplier, identity and exercise
+style must be supplied; unavailable or ambiguous data remains unverified.
+
+APIs: `GET /api/trading`, `GET /api/trading/portfolio`,
+`GET /api/trading/events/{symbol}?start=YYYY-MM-DD&end=YYYY-MM-DD`.
+Local paper mutations use `/api/trading/paper/orders`, order cancellation,
+position close and `/api/trading/paper/halt`. All use the existing origin/token
+boundary. An unvalidated experiment requires both `approved=true` and
+`exploration=true`; there is no live-trading endpoint.
+
+Primary specifications checked for this implementation:
+- [Alpaca contract API](https://docs.alpaca.markets/us/reference/get-options-contracts)
+- [Alpaca contract/deliverable models](https://github.com/alpacahq/alpaca-py/blob/master/alpaca/trading/models.py)
+- [Alpaca options feeds](https://docs.alpaca.markets/us/reference/optionlatestquotes)
+- [Alpaca paper simulation limitations](https://docs.alpaca.markets/us/docs/paper-trading)
+- [Tradier quote schema](https://docs.tradier.com/brokerage-api/markets/get-quotes)
+- [Finnhub provider client](https://github.com/Finnhub-Stock-API/finnhub-python/blob/master/finnhub/client.py)
+- [OCC/OIC assignment guide](https://www.optionseducation.org/getmedia/86b32e5f-c816-4a0c-968f-5b9a36b6363f/UnderstandingAssignment_1.pdf)
+- [NYU option pricing reference](https://pages.stern.nyu.edu/~adamodar/pdfiles/valn2ed/ch5.pdf)
+
+## Intelligence evaluation and continuity
+
+Voice sessions default to medium reasoning effort. Unattended workers route
+diagnosis, architecture, security, and implementation requests to high effort;
+short status requests use low effort, and other requests use medium.
+The router is a keyword/length heuristic, not a learned difficulty predictor.
+Set `JARVIS_BRAIN_EFFORT` or `JARVIS_RUN_EFFORT` to override the defaults.
+Explicit model selections are preserved.
+
+Positive learning now requires correlated checker tool results. A clean process
+exit or a claim in the final reply is insufficient. Supported evidence includes
+pytest/unittest success summaries, Jest-style summaries, and Vite build output.
+Checks before later edits are invalidated. Missing, truncated, unsupported, or
+unreadable evidence stays neutral. These are observational checks, not proof
+that every user requirement was satisfied. Existing historical lesson counts
+are retained; new observations use the stricter policy.
+
+Restart/rotation handovers request bounded JSON arrays for goals, user
+decisions, open questions, next actions, and evidence. Each field retains up to
+six items of 160 characters. Structured notes have a larger bounded carry
+budget; legacy prose retains its 1,200-character limit. Provenance and the
+untrusted-output wrapper remain in place. Invalid structured output falls back
+to bounded legacy prose.
+
+Run the deterministic benchmark without touching live data:
+```powershell
+.venv/Scripts/python.exe -X utf8 intelligence_benchmark.py
+.venv/Scripts/python.exe -X utf8 intelligence_benchmark.py --list-tasks
+```
+It measures recall, effort routing, continuity, and verification behavior.
+It does not invoke a model or establish live task-completion quality.
+
+For repeatable model comparisons, run the listed task prompts in an isolated
+test environment and independently review each result. Save UTF-8 JSONL rows
+with `id`, `tools` (actual tool names), `completed` (boolean), `verified`
+(boolean), and `duration_sec`. Then run:
+```powershell
+.venv/Scripts/python.exe -X utf8 intelligence_benchmark.py --traces traces.jsonl
+```
+The report includes tool-choice and completion accuracy, missing cases, median
+latency, and p95 latency. Missing cases count as failures. Verification is
+required for code tasks. Keep model/version/configuration and task fixtures
+fixed when comparing reports. Trace labels require independent review.
+
+Restart Jarvis to load code and default changes. An explicit effort setting in
+the existing environment takes precedence.
+
+
+### Live evaluation and recovery checks
+
+The live fixture suite exercises the real Jarvis brain/Claude subscription with
+36 tasks: memory questions, repository questions, independently verified JSON
+artifacts, status-tool selection, and reasoning problems. Its MCP server offers
+only disposable fixture tools. It cannot run a shell, read outside the workspace,
+contact connected services, inspect the screen, or submit broker orders. Model
+sessions are not persisted. Audio latency and unattended-worker behavior are not
+measured by this suite. A live run consumes subscription allowance.
+
+```powershell
+.venv/Scripts/python.exe -X utf8 live_evaluation.py --run --efforts medium --output .agents/live-evaluation.json
+.venv/Scripts/python.exe -X utf8 live_evaluation.py --run --efforts low medium high --comparison-only --output .agents/reasoning-effort-comparison.json
+```
+
+The second command uses identical cases and order for each effort, with a fresh
+session per profile. Reports separate answer/artifact correctness from tool-use
+coverage, retain observed replies, and include timing. Correct reuse of evidence
+from an earlier turn is allowed. Fixture answer checks accept spoken number
+words. These are controlled evaluations, not proof of quality on arbitrary work.
+No default effort is automatically changed from a small evaluation sample.
+
+Preflight startup tasks are cancelled and awaited during server shutdown. Owned
+short-lived tool processes are killed and reaped before cancellation propagates.
+Expired authentication during a user turn marks the brain unavailable until an
+explicit restart after login is repaired. Non-finite rate-limit reset times and
+invalid environment limits fall back to bounded defaults. Recovery tests include
+repeated cancellation/Windows handle counts, stalled turns, startup shutdown,
+auth expiry, and the existing disconnected-audio/backpressure suites.
+
+### Recall validity and paraphrases
+
+Recall adds controlled concept aliases and conservative unambiguous typo
+matching while preserving exact matches first. It makes no embedding/model call.
+Memory remains editable Markdown and no hidden vector index is maintained.
+Optional body lines are interpreted as metadata:
+
+```text
+Topic: application database
+Valid until: 2027-01-01
+Supersedes: earlier-database-choice
+The current application database is Postgres.
+```
+
+Explicitly expired or superseded notes are omitted from ordinary recall and
+retained for queries containing historical/previous/expired/superseded. Multiple
+current notes sharing an explicit Topic are flagged for confirmation. Metadata
+is omitted from spoken excerpts. Index hooks are navigation; the brain is told
+to check recall for mutable decisions. This policy does not infer that an old
+note has expired merely from its age.
+
+### Objective task acceptance
+
+`POST /api/runs` and the voice `spawn_run` tool accept an optional `acceptance`
+object. The criteria are snapshotted into the run before execution and carried
+into retries. Example request field:
+
+```json
+{
+  "acceptance": {
+    "artifacts": [
+      {"path": "report.json", "format": "json", "equals": {"count": 4}},
+      {"path": "helper.py", "format": "python", "functions": ["normalize"]},
+      {"path": "summary.txt", "format": "text", "contains": ["Results"]}
+    ],
+    "require_tests": true
+  }
+}
+```
+
+Checks inspect bounded project files and never execute generated Python or
+arbitrary verification commands. Paths outside the project/private-data boundary
+are refused. JSON can also require named top-level keys with `required_keys`;
+`exists` checks file presence. A successful process with unmet criteria becomes
+a failed run. Artifact hashes and check results are stored in `verification_json`
+and the dashboard displays the result. Passing artifacts can support positive
+learning; `require_tests` additionally requires correlated passing tool evidence.
+Unspecified requirements remain outside the contract's claims.
+
+
+The live artifact-pipeline check uses the real RunExecutor with only the same
+restricted fixture MCP tools. It checks two valid tasks and deliberately asks
+for an incorrect artifact to prove that process success cannot bypass acceptance:
+
+```powershell
+.venv/Scripts/python.exe -X utf8 scripts/evaluate_artifact_pipeline.py
+```
+
+Server restart now stops model/research services and awaits owned run drivers
+before re-executing. A cancellation arriving during process creation is recorded
+and the new child is terminated before it receives a prompt. An unfinished
+shutdown aborts restart rather than abandoning an owned process. Test runs mock
+startup environment probes unless they explicitly test preflight, so ordinary
+API tests never launch the user's real CLI or login checks.

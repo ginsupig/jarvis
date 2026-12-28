@@ -30,6 +30,7 @@ class RunStatus:
 
 _UPDATABLE = frozenset({
     "status", "result_text", "summary", "error", "exit_code", "pid",
+    "acceptance_json", "verification_json",
     "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens",
     "cache_creation_tokens", "num_turns", "model", "requested_model",
     "started_at", "ended_at", "project_path", "project_name", "is_error",
@@ -113,6 +114,11 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE runs ADD COLUMN is_error INTEGER DEFAULT 0")
             conn.commit()
+
+        for column in ("acceptance_json", "verification_json"):
+            if column not in cols:
+                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT DEFAULT ''")
+        conn.commit()
 
 
 def create_run(prompt: str, project_name: str, project_path: str,

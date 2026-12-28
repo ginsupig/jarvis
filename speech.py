@@ -335,6 +335,8 @@ class Utterance:
     last_progress_at: Optional[float] = None    # last send or ack; the ack watchdog reads it
     alias: Optional["Utterance"] = None         # a batched LOW item points at the merged utterance
     splitter: SentenceSplitter = field(default_factory=SentenceSplitter)
+    phrase: str = ""
+    phrase_timer: Optional[asyncio.TimerHandle] = None
 
     @property
     def done(self) -> bool:
@@ -384,6 +386,7 @@ class SpeechScheduler:
                  transport_ready: Optional[Callable[[], bool]] = None,
                  bridges: tuple = BRIDGES, cancel_words: tuple = CANCEL_WORDS,
                  clock: Callable[[], float] = time.monotonic,
+                 phrase_chars: int = 0, phrase_delay: float = 0.12,
                  interrupt_words_only: bool = False,
                  interrupt_words: tuple = INTERRUPT_WORDS):
         """`clock` drives scheduling decisions only; `wait_for` and
@@ -401,6 +404,8 @@ class SpeechScheduler:
         self.batch_settle = batch_settle       # LOW items collect this long before flushing
         self._prepare = prepare or (lambda s: s)
         self.prefetch = prefetch
+        self.phrase_chars = max(0, phrase_chars)
+        self.phrase_delay = max(0.0, phrase_delay)
         self.batch_interval = batch_interval
         self.pause_after = pause_after
         self.stale_after = stale_after
@@ -435,6 +440,11 @@ class SpeechScheduler:
             self._tick_task = asyncio.create_task(self._tick())
 
     async def stop(self) -> None:
+        for utterance in self.utterances.values():
+            if utterance.phrase_timer is not None:
+                utterance.phrase_timer.cancel()
+                utterance.phrase_timer = None
+            utterance.phrase = ""
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
@@ -520,22 +530,24 @@ class SpeechScheduler:
         if utt.cancelled or utt.closed:
             return
         for text in utt.splitter.feed(delta):
-            self._add_chunk(utt, text)
+            self._queue_phrase(utt, text)
 
     async def end_turn(self, utt: Utterance) -> None:
         if not utt.cancelled:
             tail = utt.splitter.flush()
             if tail:
-                self._add_chunk(utt, tail)
+                self._queue_phrase(utt, tail)
+            self._flush_phrase(utt)
         utt.closed = True
         self._kick()
 
     def _fill(self, u: Utterance, text: str) -> None:
         for chunk in u.splitter.feed(text):
-            self._add_chunk(u, chunk)
+            self._queue_phrase(u, chunk)
         tail = u.splitter.flush()
         if tail:
-            self._add_chunk(u, tail)
+            self._queue_phrase(u, tail)
+        self._flush_phrase(u)
         u.closed = True
 
     async def say(self, text: str, priority: Priority = Priority.NORMAL,
@@ -936,6 +948,29 @@ class SpeechScheduler:
         self._kick()
 
     # ── internals ──────────────────────────────────────────────────────
+    def _queue_phrase(self, utt: Utterance, text: str) -> None:
+        # First audio never waits for batching. Follow-on sentences share one
+        # synthesis request when they arrive together, preserving more prosody.
+        if not self.phrase_chars or not utt.chunks:
+            self._add_chunk(utt, text)
+            return
+        if utt.phrase and len(utt.phrase) + len(text) + 1 > self.phrase_chars:
+            self._flush_phrase(utt)
+        utt.phrase = f"{utt.phrase} {text}".strip()
+        if len(utt.phrase) >= self.phrase_chars:
+            self._flush_phrase(utt)
+        elif utt.phrase_timer is None:
+            utt.phrase_timer = asyncio.get_running_loop().call_later(
+                self.phrase_delay, self._flush_phrase, utt)
+
+    def _flush_phrase(self, utt: Utterance) -> None:
+        if utt.phrase_timer is not None:
+            utt.phrase_timer.cancel()
+            utt.phrase_timer = None
+        text, utt.phrase = utt.phrase, ""
+        if text and not utt.cancelled:
+            self._add_chunk(utt, text)
+
     def _add_chunk(self, utt: Utterance, text: str) -> None:
         chunk = Chunk(text)
         utt.chunks.append(chunk)

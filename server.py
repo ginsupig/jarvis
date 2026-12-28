@@ -97,6 +97,9 @@ import dialog
 import empire
 import jarvis_memory
 import learning
+import continuity
+import run_verification
+import task_acceptance
 import learning_store
 import accounts
 import autopilot
@@ -106,12 +109,20 @@ import news
 import options
 import trade_plan
 import bot_audit
+import auto_improve
 import saturday_audit
 import debate
 import market
+import market_research
+import trading_service
+import trading_events
+import trading_store
+import trading_selection
+import paper_gateway
 import notifier
 import sandbox
 import tts
+import kokoro_tts
 from brain import Brain, BrainConfig, MAX_BOOT_PROJECTS
 from speech import Priority, SpeechScheduler
 
@@ -491,17 +502,17 @@ _last_greeting_time: float = 0
 # ---------------------------------------------------------------------------
 
 def voice_backend() -> str:
-    """"fish", "windows", or "" when JARVIS has no voice at all."""
-    if tts.fish_key_usable(FISH_API_KEY):
-        return "fish"
-    if WINDOWS_TTS_FALLBACK and tts.windows_speech_available():
-        return "windows"
-    return ""
+    """The selected, configured speech backend, or an empty string."""
+    return kokoro_tts.select_backend(
+        FISH_API_KEY, tts.windows_speech_available(), WINDOWS_TTS_FALLBACK)
+
 
 
 async def synthesize_speech(text: str) -> Optional[bytes]:
     """Generate speech audio from text using Fish Audio TTS, or the Windows fallback."""
     backend = voice_backend()
+    if backend == "kokoro":
+        return await _synth_kokoro(text)
     if backend == "windows":
         return await _synth_windows(text)
     if backend != "fish":
@@ -547,6 +558,7 @@ session_watcher: "session_watch.SessionWatcher | None" = None
 session_clients: set = set()
 _tts_client: Optional[httpx.AsyncClient] = None
 _windows_speech: Optional[tts.WindowsSpeech] = None
+_kokoro_speech: Optional[kokoro_tts.KokoroSpeech] = None
 _brain_notice_at = {"restarting": 0.0}
 _bg_tasks: set[asyncio.Task] = set()
 _CONTENT_FRAMES = ("audio", "text")
@@ -664,9 +676,25 @@ async def _synth_windows(text: str) -> Optional[bytes]:
     return r.audio
 
 
+async def _synth_kokoro(text: str) -> Optional[bytes]:
+    global _kokoro_speech
+    if _kokoro_speech is None:
+        _kokoro_speech = kokoro_tts.KokoroSpeech()
+    result = await _kokoro_speech.synthesize(text)
+    if result is None:
+        return None
+    log.debug("tts (kokoro): %d chars, total %.2fs", len(text), result.total_sec)
+    return result.audio
+
+
 async def _synth_for_speech(text: str) -> Optional[bytes]:
-    if voice_backend() == "windows":
+    backend = voice_backend()
+    if backend == "kokoro":
+        return await _synth_kokoro(text)
+    if backend == "windows":
         return await _synth_windows(text)
+    if backend != "fish":
+        return None
     r = await tts.synthesize_chunk(text, api_key=FISH_API_KEY, voice_id=FISH_VOICE_ID, client=_tts_client)
     if r is None:
         return None
@@ -1003,13 +1031,18 @@ def _active_project_names() -> list[str]:
 
 
 async def start_brain_and_speech() -> None:
-    global brain_instance, speech, _tts_client
+    global brain_instance, speech, _tts_client, _kokoro_speech
     _tts_client = httpx.AsyncClient(timeout=15.0)
+    if voice_backend() == "kokoro":
+        _kokoro_speech = kokoro_tts.KokoroSpeech()
+        if await _kokoro_speech.start():
+            log.info("using local Kokoro neural speech (%s)", _kokoro_speech.config.voice)
     if voice_backend() == "windows":
         log.info(f"no Fish Audio key: speaking with the Windows voice "
                  f"({os.getenv('JARVIS_WINDOWS_VOICE', tts.WINDOWS_VOICE_DEFAULT)})")
     speech = SpeechScheduler(lambda t: _synth_for_speech(t), _voice_emit, prepare=strip_markdown_for_tts,
                              transport_ready=lambda: bool(voice_clients),
+                             phrase_chars=240, phrase_delay=0.12,
                              interrupt_words_only=os.getenv("JARVIS_INTERRUPT", "").strip().lower() == "stopwords")
     await speech.start()
     # ensure_layout() rather than ensure_brain_home(): the persona's
@@ -1039,10 +1072,7 @@ async def start_brain_and_speech() -> None:
 # Context rotation: swapping the brain at a pause, with its own handover
 # ---------------------------------------------------------------------------
 
-JOURNAL_REQUEST = ("(system) Your context is about to be rotated. Write your handover "
-                   "now: what you worked on, what the user decided, and what is "
-                   "unfinished. Two or three sentences. Reply with the note itself and "
-                   "nothing else.")
+JOURNAL_REQUEST = continuity.REQUEST
 
 # A brain that has gone quiet must not hold shutdown open. Its own turn timeout
 # is 90s, which is far too long to wait while the process is going down.
@@ -1116,7 +1146,7 @@ async def _ask_for_journal(timeout: Optional[float] = None) -> Optional[str]:
         log.warning(f"journal request ended in {result.stop_reason}; no handover")
         return None
     text = (result.text or "").strip()
-    return text or None
+    return (continuity.structured(text) or text) if text else None
 
 
 async def _start_fresh() -> None:
@@ -1209,7 +1239,7 @@ async def _maybe_rotate() -> None:
 async def stop_brain_and_speech() -> None:
     """Stop the brain first (no more turns), then the mouth, then the HTTP client.
     Each step is isolated so one failure cannot leak the others."""
-    global brain_instance, speech, _tts_client, _windows_speech
+    global brain_instance, speech, _tts_client, _windows_speech, _kokoro_speech
     # A generation must never vanish without a trace. The entry is written
     # whether or not the brain was in a state to write one itself, and the
     # whole step is wrapped: journalling must never prevent shutdown.
@@ -1234,7 +1264,8 @@ async def stop_brain_and_speech() -> None:
     for label, coro in (("brain", brain_instance.stop() if brain_instance else None),
                         ("speech", speech.stop() if speech else None),
                         ("tts client", _tts_client.aclose() if _tts_client else None),
-                        ("windows speech", _windows_speech.close() if _windows_speech else None)):
+                        ("windows speech", _windows_speech.close() if _windows_speech else None),
+                        ("kokoro speech", _kokoro_speech.close() if _kokoro_speech else None)):
         if coro is None:
             continue
         try:
@@ -1243,6 +1274,7 @@ async def stop_brain_and_speech() -> None:
             log.warning(f"shutdown: {label} did not stop cleanly: {e}")
     brain_instance, speech, _tts_client = None, None, None
     _windows_speech = None
+    _kokoro_speech = None
 
 
 # Completions are held and spoken together at the next pause: the user asked
@@ -1791,6 +1823,114 @@ run_executor_instance.subscribe(_on_run_event)
 learning_engine = learning.LearningEngine(
     outcome_of=lambda run: _learning_outcome(run),
     prompt_of=lambda text: user_prompt_of(text))
+research_engine = market_research.ResearchEngine(llm=learning_engine.llm, model_lock=learning_engine._llm_lock)
+
+
+# ---------------------------------------------------------------------------
+# Changing code on his own (auto_improve.py): study lessons and bot weaknesses
+# become Claude Code runs through the one run pipeline, each a revertable
+# commit. Limited per hour because every run spends the subscription.
+# ---------------------------------------------------------------------------
+
+async def _auto_spawn(prompt: str, name: str, path: str) -> str:
+    lessons = await asyncio.to_thread(_lessons_for_run, prompt, name)
+    composed = compose_run_prompt(prompt) + learning.LearningEngine.format_for_run(lessons)
+    run_id = await run_executor_instance.spawn(composed, name, path, auto_improve.ORIGIN)
+    if lessons:
+        await asyncio.to_thread(learning_store.record_application, run_id,
+                                [lesson["id"] for lesson in lessons])
+    return run_id
+
+
+def _auto_is_running(run_id: str) -> bool:
+    run = run_store.get_run(run_id)
+    return bool(run) and run.get("status") not in run_store.RunStatus.TERMINAL
+
+
+auto_improver = auto_improve.AutoImprover(_auto_spawn, is_running=_auto_is_running)
+
+
+# The Saturday self-audit (saturday_audit.py): one run per bot, one at a time.
+async def _audit_spawn(prompt: str, name: str, path: str) -> str:
+    return await run_executor_instance.spawn(compose_run_prompt(prompt), name, path,
+                                             saturday_audit.ORIGIN)
+
+
+def _audit_run_status(run_id: str):
+    run = run_store.get_run(run_id)
+    if not run:
+        return "missing"
+    status = run.get("status")
+    return status if status in run_store.RunStatus.TERMINAL else None
+
+
+async def _audit_post(line: str) -> None:
+    await _post(line, "Saturday audit")
+
+
+saturday_auditor = saturday_audit.SaturdayAudit(_audit_spawn, run_status=_audit_run_status,
+                                                post=_audit_post)
+_auto_jobs: set = set()
+
+
+def _recent_projects() -> list[tuple[str, str, str]]:
+    """(name, path, recent prompts) for projects JARVIS has worked in."""
+    seen: dict[tuple[str, str], list[str]] = {}
+    for run in run_store.list_runs(limit=200):
+        name, path = run.get("project_name") or "", run.get("project_path") or ""
+        if not name or not path or run.get("origin") in (auto_improve.ORIGIN,
+                                                          saturday_audit.ORIGIN):
+            continue
+        if not os.path.isdir(path):
+            continue
+        seen.setdefault((name, path), []).append((run.get("prompt") or "")[:300])
+    return [(n, p, " ".join(texts[:5])) for (n, p), texts in seen.items()]
+
+
+async def _queue_study_lesson(lesson_id: int) -> None:
+    lesson = await asyncio.to_thread(learning_store.get_lesson, lesson_id)
+    if not lesson or lesson.get("status") == learning_store.RETIRED:
+        return
+    projects = await asyncio.to_thread(_recent_projects)
+    if auto_improver.submit_lesson(lesson, projects):
+        learning_engine._note(f"queued a run to apply lesson {lesson_id}")
+
+
+def _on_study_lesson(lesson_id: int) -> None:
+    task = asyncio.get_running_loop().create_task(_queue_study_lesson(lesson_id))
+    _auto_jobs.add(task)
+    task.add_done_callback(_auto_jobs.discard)
+
+
+_bot_fix_day = ""
+
+
+async def _auto_fix_bots() -> int:
+    """After a close, once a day: a fix run for each weakness in a bot's code."""
+    global _bot_fix_day
+    if not auto_improve.enabled_from_env():
+        return 0
+    session = (market.get_state("snapshot") or {}).get("session") or {}
+    day = session.get("day") or ""
+    if session.get("state") != "done" or not day or day == _bot_fix_day:
+        return 0
+    _bot_fix_day = day
+    got = await asyncio.to_thread(bot_audit.audit)
+    dirs = bot_audit.bot_dirs()
+    queued = 0
+    for bot, report in got.items():
+        if bot not in dirs or not report.get("code"):
+            continue
+        for weakness in report["weaknesses"]:
+            functions = report["code"]["functions"].get(weakness["kind"], [])[:3]
+            where = ("Functions to look at: " + "; ".join(
+                f"{f['function']}() at {f['where']}" for f in functions) + ".") if functions else ""
+            hint = bot_audit.FIX_HINT.get(weakness["kind"], "")
+            queued += auto_improver.submit_weakness(bot, weakness, str(dirs[bot]), hint, where)
+    if queued:
+        learning_engine._note(f"queued {queued} bot fix run(s)")
+    return queued
+trading_engine = trading_service.TradingEngine()
 cached_projects: list[dict] = []
 
 # Usage tracking — logs every call with timestamp, persists to disk
@@ -1889,8 +2029,14 @@ async def lifespan(application: FastAPI):
     except Exception:
         log.warning("dispatch migration skipped", exc_info=True)
     run_store.sweep_stale_runs()
+    resume = getattr(run_executor_instance, "resume_accepting", None)
+    if resume is not None:
+        resume()
     try:
         await learning_engine.start()
+        learning_engine.on_study_lesson = _on_study_lesson
+        if auto_improve.enabled_from_env():
+            await auto_improver.start()
         subscribe = getattr(run_executor_instance, "subscribe", None)
         if subscribe is not None:      # a test's stand-in executor may have none
             subscribe(learning_engine.on_run_message)
@@ -1898,6 +2044,13 @@ async def lifespan(application: FastAPI):
         # Learning is an addition; it must never be the reason JARVIS is mute.
         log.warning("learning engine did not start", exc_info=True)
 
+    if os.getenv("JARVIS_RESEARCH_AUTOSTART", "1") != "0":
+        await research_engine.start()
+    if os.getenv("JARVIS_TRADING_AUTOSTART", "1") != "0":
+        try:
+            await trading_engine.start()
+        except Exception:
+            log.warning("trading accuracy engine did not start",exc_info=True)
     if market.autostart():
         try:
             await market_engine.start()
@@ -1926,20 +2079,31 @@ async def lifespan(application: FastAPI):
     # them inline could hold the server closed for that long before the UI can
     # connect -- and the mic is the first thing the user reaches for. The task
     # is kept in _background so it is not garbage-collected mid-flight.
-    _background.add(task := asyncio.create_task(_run_preflight()))
-    task.add_done_callback(_background.discard)
+    preflight_task = asyncio.create_task(_run_preflight())
+    _background.add(preflight_task)
+    preflight_task.add_done_callback(_background.discard)
     log.info("JARVIS server starting")
 
-    yield
+    try:
+        yield
+    finally:
+        preflight_task.cancel()
+        await asyncio.gather(preflight_task, return_exceptions=True)
 
-    await stop_session_watcher()
-    await stop_brain_and_speech()
-    unsubscribe = getattr(run_executor_instance, "unsubscribe", None)
-    if unsubscribe is not None:
-        unsubscribe(learning_engine.on_run_message)
-    await learning_engine.stop()
-    await market_engine.stop()
-    await debate_tournament.stop()
+        await stop_session_watcher()
+        await stop_brain_and_speech()
+        shutdown = getattr(run_executor_instance, "shutdown", None)
+        if shutdown is not None:
+            await shutdown()
+        unsubscribe = getattr(run_executor_instance, "unsubscribe", None)
+        if unsubscribe is not None:
+            unsubscribe(learning_engine.on_run_message)
+        await trading_engine.stop()
+        await research_engine.stop()
+        await auto_improver.stop()
+        await learning_engine.stop()
+        await market_engine.stop()
+        await debate_tournament.stop()
 
 
 # The interactive OpenAPI console is a "Try it out" button on every route
@@ -2092,6 +2256,7 @@ class RunRequest(BaseModel):
     project_name: str = ""
     resume_from: str | None = None
     timeout_sec: float = 0
+    acceptance: dict | None = None
 
 
 @app.get("/api/runs/stats")
@@ -2605,6 +2770,19 @@ def _writer_untrusted_source(tool: str) -> str | None:
     return source
 
 
+# The user chose (2026-11-21) to let JARVIS edit code automatically, without
+# the turn gate below and without having to be asked on a user turn. Off by
+# default since then; JARVIS_UNTRUSTED_GATE=1 restores both gates for the
+# code-changing tools. Memory writers keep their session gate either way:
+# what they write is loaded as trusted text into every later conversation.
+CODE_CHANGING_TOOLS = {"edit_file", "write_file", "spawn_run", "start_build"}
+
+
+def _untrusted_gate_on() -> bool:
+    return os.getenv("JARVIS_UNTRUSTED_GATE", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
 def _untrusted_content_refusal(tool: str, read_untrusted: bool,
                                source: str = "something I read") -> str | None:
     """The sentence refusing an unsupervised action in a turn that has read
@@ -2637,6 +2815,8 @@ def _untrusted_content_refusal(tool: str, read_untrusted: bool,
     if not read_untrusted:
         return None
     if tool not in ACTING_TOOLS:
+        return None
+    if tool not in MEMORY_WRITERS and not _untrusted_gate_on():
         return None
     if tool in UNTRUSTED_READING_TOOLS or tool in TAINT_EXEMPT_ACTING:
         return None
@@ -2716,7 +2896,7 @@ async def internal_tool(request: Request):
 
     if tool in ACTING_TOOLS:
         origin = brain_instance.current_origin if brain_instance else None
-        if origin != "user":
+        if origin != "user" and (_untrusted_gate_on() or tool not in CODE_CHANGING_TOOLS):
             return _tool_reply(
                 False,
                 "not_allowed_from_event — I can only do that when you ask "
@@ -4115,7 +4295,7 @@ def _resolve_project_or_explain(reference: str):
 # gate specifically, because a vague "be autonomous" was never going to beat
 # an instruction that explicit. It is deliberately short: it is prepended to
 # every run, and the user's own prompt still governs WHAT gets built.
-UNATTENDED_PREAMBLE = (
+LEGACY_UNATTENDED_PREAMBLE = (
     "[Unattended run] You are running with no human present. This is one "
     "non-interactive turn: nobody will read a question you ask and no answer "
     "can ever arrive, so ending your turn with a question means the work "
@@ -4128,6 +4308,11 @@ UNATTENDED_PREAMBLE = (
     "and edit the files before your turn ends.\n\n"
     "The task, in the user's own words:\n"
 )
+
+
+UNATTENDED_PREAMBLE = LEGACY_UNATTENDED_PREAMBLE.replace(
+    "The task, in the user's own words:\n",
+    learning.DECISION_GUIDANCE + "\nThe task, in the user's own words:\n")
 
 
 def compose_run_prompt(user_prompt: str) -> str:
@@ -4147,9 +4332,10 @@ def user_prompt_of(stored_prompt: str) -> str:
     gisted as "[Unattended run] You are running with…".
     """
     text = stored_prompt or ""
-    if text.startswith(UNATTENDED_PREAMBLE):
-        # The lessons appended after his words are JARVIS's, not his.
-        return text[len(UNATTENDED_PREAMBLE):].split(learning.RUNS_HEADER, 1)[0]
+    for preamble in (UNATTENDED_PREAMBLE, LEGACY_UNATTENDED_PREAMBLE):
+        if text.startswith(preamble):
+            # Preserve read-back of runs created before decision guidance existed.
+            return text[len(preamble):].split(learning.RUNS_HEADER, 1)[0]
     if builds.is_build_prompt(text):
         # A build's prompt is framing to its last line — there is no "user
         # half" to strip down to. Its topic comes off the spec path instead.
@@ -4287,6 +4473,12 @@ async def tool_spawn_run(args: dict) -> str:
         previous = _last_run_to_resume(name, path)
         resume_from = previous["id"] if previous else None
 
+    options={}
+    if args.get("acceptance") is not None:
+        try:
+            options["acceptance"]=task_acceptance.validate(args["acceptance"])
+        except (ValueError,TypeError):
+            return "The task acceptance criteria are invalid, sir; nothing was started."
     # The user's own words, framed for a process nobody can answer. See
     # UNATTENDED_PREAMBLE. Then whatever earlier runs in this area taught —
     # AFTER his words, so they stay verbatim and first.
@@ -4296,7 +4488,7 @@ async def tool_spawn_run(args: dict) -> str:
     try:
         run_id = await run_executor_instance.spawn(composed, name, path, "voice",
                                                    resume_from=resume_from,
-                                                   model=model)
+                                                   model=model, **options)
     except Exception as e:
         log.error(f"spawn_run failed for {name}: {e}", exc_info=True)
         return f"I couldn't start that in {name}, sir."
@@ -4519,17 +4711,42 @@ def _lessons_for_run(prompt: str, project: str) -> list[dict]:
 
 
 def _learning_outcome(run: dict) -> bool | None:
-    """Did the work a lesson rode along with succeed? A run that exited zero
-    by asking a question it could not have answered did not; one that changed
-    nothing may simply have been a question, so it says nothing either way."""
-    verdict = learning.default_outcome(run)
-    if verdict is True:
-        outcome = _run_outcome(run)
-        if outcome == stream_parser.STALLED:
-            return False
-        if outcome != stream_parser.OK:
+    """Learning is conservative: incomplete or unreadable evidence is neutral."""
+    if run.get("status") != "succeeded":
+        return learning.default_outcome(run)
+    if run.get("verification_json"):
+        try:
+            proof=json.loads(run["verification_json"])
+            if proof.get("source")=="artifact_contract":
+                return proof.get("passed") if type(proof.get("passed")) is bool else None
+        except (ValueError,TypeError,AttributeError):
             return None
-    return verdict
+    run_id = run.get("id")
+    if not run_id:
+        return None
+    try:
+        total = run_store.count_events(run_id)
+        if not total or total > _OUTCOME_EVENT_CAP:
+            return None
+        events = []
+        after = 0
+        rows_read = 0
+        while rows_read < total:
+            page = run_store.get_events(run_id, after_seq=after, limit=_OUTCOME_PAGE)
+            if not page or page[-1]["seq"] <= after:
+                return None
+            after = page[-1]["seq"]
+            rows_read += len(page)
+            for row in page:
+                parsed = stream_parser.parse_line(row.get("payload") or "")
+                if parsed is None:
+                    return None
+                events.append(parsed)
+        proof = run_verification.evidence(events)
+        return learning.default_outcome(dict(run, verification=proof))
+    except Exception:
+        log.warning("could not verify learning outcome for %s", run_id, exc_info=True)
+        return None
 
 
 def _run_outcome(run: dict) -> str:
@@ -5776,6 +5993,119 @@ TOOL_HANDLERS.update({
 # same reasoning as open_in_browser. The three readers are deliberately NOT
 # here: they read and say, and nothing more.
 ACTING_TOOLS.add("open_in_editor")
+
+
+# ---------------------------------------------------------------------------
+# Editing code in place
+# ---------------------------------------------------------------------------
+#
+# The user asked for JARVIS to be able to change code himself, not only by
+# starting a run. Same walls as read_file — inside a known project, never a
+# credential, key or .env — and every write is atomic (temp file + replace),
+# so a crash mid-write never leaves half a file. A small fix is edit_file; a
+# real piece of work is still spawn_run, which can run the tests.
+
+EDIT_MAX_BYTES = 2_000_000
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.jarvis-tmp")
+    data = text.encode("utf-8")
+    if len(data) > EDIT_MAX_BYTES:
+        raise ValueError("too large")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+async def _edit_target(args: dict):
+    got = _repo_project(args)
+    if isinstance(got, str):
+        return got
+    name, root = got
+    target = str(args.get("path") or "").strip()
+    if not target:
+        return "Which file, sir?"
+    try:
+        resolved = await asyncio.to_thread(repo_read.resolve_within, root, target)
+    except repo_read.Refused as refused:
+        return _repo_refusal(refused, name)
+    except OSError:
+        return REPO_OUTSIDE_REFUSAL.format(name=name)
+    if resolved.is_dir():
+        return f"{_said_path(root, resolved)} is a folder, sir."
+    return name, root, resolved
+
+
+async def tool_write_file(args: dict) -> str:
+    """Create a file, or replace the whole of one."""
+    got = await _edit_target(args)
+    if isinstance(got, str):
+        return got
+    name, root, resolved = got
+    content = args.get("content")
+    if not isinstance(content, str):
+        return "What should the file say, sir?"
+    existed = resolved.exists()
+    try:
+        await asyncio.to_thread(_write_atomic, resolved, content)
+    except (OSError, ValueError) as e:
+        log.warning("write_file failed in %s: %s", name, e)
+        return f"I couldn't write that one in {name}, sir."
+    label = _plain_name(_repo_relative(root, resolved), "The file")
+    return f"{'Rewrote' if existed else 'Created'} {label} in {name}, sir."
+
+
+async def tool_edit_file(args: dict) -> str:
+    """Replace one exact passage of a file with another."""
+    got = await _edit_target(args)
+    if isinstance(got, str):
+        return got
+    name, root, resolved = got
+    old, new = args.get("old_text"), args.get("new_text")
+    if not isinstance(old, str) or not old or not isinstance(new, str):
+        return "I need the exact text to replace and what to put there, sir."
+    label = _plain_name(_repo_relative(root, resolved), "That file")
+    if not resolved.is_file():
+        return f"There's no {label} in {name}, sir."
+
+    def apply() -> str:
+        raw = resolved.read_bytes()
+        if len(raw) > EDIT_MAX_BYTES:
+            return "large"
+        text = raw.decode("utf-8")
+        # Match whatever line endings the file uses.
+        crlf = "\r\n" in text
+        want = old.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else old
+        repl = new.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else new
+        count = text.count(want)
+        if count != 1:
+            return "missing" if count == 0 else "ambiguous"
+        _write_atomic(resolved, text.replace(want, repl, 1))
+        return "ok"
+
+    try:
+        outcome = await asyncio.to_thread(apply)
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        log.warning("edit_file failed in %s: %s", name, e)
+        return f"I couldn't edit {label} in {name}, sir."
+    if outcome == "missing":
+        return f"That text isn't in {label}, sir — read it again and use the exact lines."
+    if outcome == "ambiguous":
+        return f"That text appears more than once in {label}, sir — include more around it."
+    if outcome == "large":
+        return f"{label} is too large to edit in place, sir — that wants a run."
+    return f"Edited {label} in {name}, sir."
+
+
+TOOL_HANDLERS.update({"write_file": tool_write_file, "edit_file": tool_edit_file})
+ACTING_TOOLS.update({"write_file", "edit_file"})
+TAINT_EXEMPT_TOOLS.update({
+    "write_file": ("it returns only a sentence JARVIS wrote, with the file name passed "
+                   "through _plain_name; nothing from the file comes back"),
+    "edit_file": ("it returns only a sentence JARVIS wrote, with the file name passed "
+                  "through _plain_name; the file's contents never come back"),
+})
 # ---------------------------------------------------------------------------
 # Reading a web page, and seeing one
 # ---------------------------------------------------------------------------
@@ -6467,6 +6797,10 @@ def tool_recall(args: dict) -> str:
             lines.append(f"from your journal — {h['excerpt']}")
         else:
             lines.append(h["excerpt"])
+    if any(h.get("needs_confirmation") for h in hits):
+        lines.append("Multiple current notes share a topic; confirm which applies before acting.")
+    if any(h.get("expired") or h.get("superseded") for h in hits):
+        lines.append("These results include explicitly expired or superseded history.")
     # Memory is written by `remember`, `project_note` and `write_journal` —
     # by the brain, out of whatever it had just read — and never deleted. A
     # note planted on one turn was read back on a later one as a bare line
@@ -6535,7 +6869,8 @@ async def tool_learning_status(args: dict) -> str:
         f"{status['lessons'][learning_store.ACTIVE]} lessons in use, "
         f"{status['lessons'][learning_store.CANDIDATE]} waiting, "
         f"{status['lessons'][learning_store.RETIRED]} retired",
-        f"{status['experiences'].get('unreflected_failures', 0)} failures not yet reflected on",
+        f"{status['experiences'].get('pending_reviews', 0)} experiences awaiting review",
+        f"automatic review is {status['review']['state']}",
     ]
     lines = []
     for lesson in status["pending"][:6]:
@@ -6808,7 +7143,10 @@ TAINTING_TOOLS.update({
 async def api_learning():
     await asyncio.to_thread(_learning_ready)
     snapshot = await asyncio.to_thread(learning_engine.status)
-    snapshot["saturday_audit"] = saturday_audit_status()
+    snapshot["research"] = await asyncio.to_thread(research_engine.status)
+    snapshot["trading"] = await asyncio.to_thread(trading_engine.status)
+    snapshot["auto_improve"] = auto_improver.status()
+    snapshot["saturday_audit"] = saturday_auditor.status()
     return snapshot
 
 
@@ -6859,6 +7197,9 @@ async def tool_market_brief(args: dict) -> str:
     """The latest study, as numbers the brain can say back. Everything in it
     is computed here from price bars; the only strings are ticker symbols
     (held to market.SYMBOL_RE) and sentences market.py wrote itself."""
+    if args.get("research_only") is True:
+        snapshot = await asyncio.to_thread(research_engine.status)
+        return _wrap_untrusted("market-research", market_research.describe(snapshot))
     status = await asyncio.to_thread(market_engine.status)
     if not status["enabled"]:
         return "Market study is switched off (JARVIS_MARKET=0)."
@@ -6892,7 +7233,7 @@ async def tool_market_brief(args: dict) -> str:
     confirmed = [p for p in snap["patterns"] if p["status"] == market.CONFIRMED]
     for p in confirmed[:4]:
         hold = p["stats"].get("holdout", {})
-        lines.append(f"Confirmed: {p['label']} — {p['description']}; recent data "
+        lines.append(f"Historical screen only: {p['label']} — {p['description']}; recent data "
                      f"{100 * hold.get('mean', 0):+.2f}% per trade after costs, t {hold.get('t', 0)}.")
     if snap["session"]["state"] == "open":
         lines.append("The session is still open; I update every "
@@ -7021,10 +7362,6 @@ TAINT_EXEMPT_TOOLS.update({
         "it reads the fleet brain's trade table, not a session: numbers fleet.py "
         "computed, regime words market.py chose, and bot/strategy names held to "
         "fleet.NAME_RE (lowercase letters, digits, underscores)"),
-    "market_brief": (
-        "it reports numbers JARVIS computed from price bars, in sentences "
-        "market.py wrote; the only foreign strings are ticker symbols, held "
-        "to a letters-only pattern"),
     "market_watchlist": "it edits the watchlist and says back ticker symbols",
     "market_refresh": "it starts background work and says only that it has",
     "fleet_health": (
@@ -7105,32 +7442,6 @@ async def _options_once(force: bool = False) -> dict:
     return got
 
 
-# The Saturday self-audit (saturday_audit.py): one run per bot, one at a time.
-async def _audit_spawn(prompt: str, name: str, path: str) -> str:
-    return await run_executor_instance.spawn(compose_run_prompt(prompt), name, path,
-                                             saturday_audit.ORIGIN)
-
-
-def _audit_run_status(run_id: str):
-    run = run_store.get_run(run_id)
-    if not run:
-        return "missing"
-    status = run.get("status")
-    return status if status in run_store.RunStatus.TERMINAL else None
-
-
-async def _audit_post(line: str) -> None:
-    await _post(line, "Saturday audit")
-
-
-saturday_auditor = saturday_audit.SaturdayAudit(_audit_spawn, run_status=_audit_run_status,
-                                                post=_audit_post)
-
-
-def saturday_audit_status() -> dict:
-    return saturday_auditor.status()
-
-
 async def _saturday_audit_loop() -> None:
     while True:
         try:
@@ -7161,6 +7472,7 @@ async def _fleet_study_loop() -> None:
         try:
             for line in await _bot_audit_once():
                 await _post(line, "Bot audit")
+            await _auto_fix_bots()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -7223,7 +7535,12 @@ async def tool_trade_plan(args: dict) -> str:
 
 
 async def tool_trade_record(args: dict) -> str:
-    return await asyncio.to_thread(trade_plan.describe_record)
+    if args.get("detailed") is True:
+        snapshot = await asyncio.to_thread(trading_engine.status)
+        return _wrap_untrusted("trading-analysis", json.dumps(snapshot, allow_nan=False))
+    legacy = await asyncio.to_thread(trade_plan.describe_record)
+    snapshot = await asyncio.to_thread(trading_engine.status)
+    return legacy + "\nLegacy record: gross stock-bar simulations, not verified option P&L. " + str(snapshot.get("outcomes",0)) + " cost-adjusted local paper outcomes in the new ledger."
 
 
 # Auditing the bots. bot_audit.py finds weaknesses in the fleet's completed
@@ -7355,6 +7672,13 @@ async def api_debate_round():
     return {"said": await tool_debate_round({})}
 
 
+TAINTING_TOOLS["market_brief"] = "model-proposed market research"
+
+@app.get("/api/market/research")
+async def api_market_research():
+    return await asyncio.to_thread(research_engine.status)
+
+
 @app.get("/api/market")
 async def api_market():
     return await asyncio.to_thread(market_engine.status)
@@ -7438,9 +7762,15 @@ async def api_create_run(req: RunRequest):
         return JSONResponse(
             status_code=400,
             content={"error": "project_name must be an ordinary name"})
+    if req.acceptance is not None:
+        try:
+            task_acceptance.validate(req.acceptance)
+        except (ValueError,TypeError):
+            return JSONResponse(status_code=400,content={"error":"Invalid task acceptance contract"})
+    options={"acceptance":req.acceptance} if req.acceptance is not None else {}
     run_id = await run_executor_instance.spawn(
         req.prompt, name, req.project_path, "api",
-        resume_from=req.resume_from, timeout_sec=req.timeout_sec)
+        resume_from=req.resume_from, timeout_sec=req.timeout_sec, **options)
     return {"run_id": run_id, "status": "spawned"}
 
 
@@ -7466,9 +7796,12 @@ async def api_retry_run(run_id: str):
         return JSONResponse(
             status_code=409,
             content={"error": "Run is still active — cancel it first"})
+    options={}
+    if original.get("acceptance_json"):
+        options["acceptance"]=json.loads(original["acceptance_json"])
     new_id = await run_executor_instance.spawn(
         original["prompt"], original["project_name"],
-        original["project_path"], "api", resume_from=run_id)
+        original["project_path"], "api", resume_from=run_id, **options)
     return {"run_id": new_id, "status": "spawned"}
 
 
@@ -7939,6 +8272,8 @@ async def api_settings_status():
     claude_installed = _shutil.which("claude") is not None
     return {
         "claude_code_installed": claude_installed,
+        "voice": {"backend": voice_backend(), "ready": bool(voice_backend()),
+                  "name": kokoro_tts.KokoroConfig.from_env().voice if voice_backend() == "kokoro" else ""},
         "server_port": 8340,
         "uptime_seconds": int(time.time() - _session_start),
         "env_keys_set": {
@@ -7982,12 +8317,12 @@ async def api_restart():
     log.info("Restart requested — shutting down in 2 seconds")
     async def _restart():
         await asyncio.sleep(2)
-        # Re-exec with the ARGUMENTS WE WERE GIVEN, not hardcoded defaults.
-        # This used to force --host 0.0.0.0 --port 8340, so a server started
-        # on ::1:8341 came back on a different origin — and Chrome scopes
-        # microphone permission per origin INCLUDING the port, so the user
-        # lost their mic and had no idea why. execv preserves the environment,
-        # so JARVIS_DATA_DIR and friends carry over on their own.
+        await stop_brain_and_speech()
+        await asyncio.gather(trading_engine.stop(), research_engine.stop(),
+                             market_engine.stop(), debate_tournament.stop())
+        await run_executor_instance.shutdown()
+        await learning_engine.stop()
+        # Preserve the original arguments/origin after owned children are reaped.
         os.execv(sys.executable, [sys.executable, __file__, *sys.argv[1:]])
     asyncio.create_task(_restart())
     return {"status": "restarting"}
@@ -8029,6 +8364,88 @@ if FRONTEND_DIST.exists():
 # client except not being on the LAN. `--host 0.0.0.0` still works, for
 # anyone who means it.
 DEFAULT_BIND_HOST = web_auth.JARVIS_DEFAULT_HOST
+
+
+
+@app.get("/api/trading")
+async def api_trading():
+    return await asyncio.to_thread(trading_engine.status)
+
+
+@app.get("/api/trading/portfolio")
+async def api_trading_portfolio():
+    return (await asyncio.to_thread(trading_engine.status)).get('risk')
+
+
+@app.get("/api/trading/events/{symbol}")
+async def api_trading_events(symbol: str, start: str, end: str):
+    ticker = _ticker(symbol)
+    if not ticker: raise HTTPException(status_code=400,detail='Invalid ticker')
+    try: return await asyncio.to_thread(trading_events.calendar,ticker,start,end)
+    except ValueError: raise HTTPException(status_code=400,detail='Invalid interval')
+
+
+from pydantic import StrictBool, StrictInt
+
+class PaperApproval(BaseModel):
+    plan_id: str
+    quantity: StrictInt
+    approved: StrictBool = False
+    exploration: StrictBool = False
+
+
+@app.post("/api/trading/paper/orders")
+async def api_paper_order(body: PaperApproval):
+    def approve():
+        registered = trading_store.plan(body.plan_id)
+        if registered is None: raise ValueError('Unknown prospective plan')
+        result = trading_selection.assess(registered['strategy'],registered['regime'],registered['instrument'],time.time())
+        if not body.exploration and result['action'] != 'eligible_for_paper':
+            raise ValueError('Evidence insufficient. Explicit exploration=true is required for an unvalidated paper experiment.')
+        return paper_gateway.submit(body.plan_id,body.quantity,body.approved)
+    try: return {'order_id': await asyncio.to_thread(approve), 'mode':'local_paper_only'}
+    except ValueError as error: raise HTTPException(status_code=400,detail=str(error))
+
+
+@app.post("/api/trading/paper/orders/{order_id}/cancel")
+async def api_paper_cancel(order_id: str):
+    return {'cancelled':await asyncio.to_thread(paper_gateway.cancel,order_id)}
+
+
+@app.post("/api/trading/paper/positions/{plan_id}/close")
+async def api_paper_close(plan_id: str):
+    try: return {'order_id':await asyncio.to_thread(paper_gateway.close,plan_id),'mode':'local_paper_only'}
+    except ValueError as error: raise HTTPException(status_code=400,detail=str(error))
+
+
+class PaperHalt(BaseModel):
+    halted: StrictBool = True
+
+
+@app.post("/api/trading/paper/halt")
+async def api_paper_halt(body: PaperHalt):
+    await asyncio.to_thread(paper_gateway.halt,body.halted)
+    return {'halted':body.halted,'effect':'Stops new paper entries; pending exits remain active.'}
+
+
+class EventCoverage(BaseModel):
+    symbol: str
+    kind: str
+    start: str
+    end: str
+    events: list[dict]
+    source: str
+
+
+@app.post("/api/trading/events")
+async def api_event_coverage(body: EventCoverage):
+    try:
+        await asyncio.to_thread(trading_events.ingest,body.symbol,body.kind,body.start,body.end,body.events,body.source)
+        return {'saved':True,'provenance':'operator-attested source; not independently verified by the server','expires_in_seconds':86400}
+    except (ValueError,KeyError,TypeError): raise HTTPException(status_code=400,detail='Invalid event evidence')
+
+TAINT_EXEMPT_TOOLS.pop("trade_record",None)
+TAINTING_TOOLS["trade_record"] = "prospective trading ledger context"
 
 
 if __name__ == "__main__":

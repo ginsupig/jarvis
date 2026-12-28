@@ -35,6 +35,7 @@ from typing import Optional
 import httpx
 
 import market
+import trading_quality
 
 log = logging.getLogger("jarvis.options")
 
@@ -73,12 +74,22 @@ def _mid(bid, ask) -> Optional[float]:
     return (bid + ask) / 2
 
 
+def _tradier_metadata(row):
+    size = _num(row.get('contract_size'))
+    return dict(feed='tradier', bid_time=trading_quality.timestamp(row.get('bid_date')),
+        ask_time=trading_quality.timestamp(row.get('ask_date')), bid_size=_num(row.get('bidsize')),
+        ask_size=_num(row.get('asksize')), greeks_time=(row.get('greeks') or {}).get('updated_at'),
+        multiplier=size, multiplier_verified=size == 100,
+        exercise_style=row.get('exercise_style'), settlement=row.get('settlement'))
+
+
 class TradierChains:
     """Read-only: quotes, expirations and chains. No account, no order."""
     name, realtime = "Tradier", True
 
     def __init__(self, token: str, client: httpx.Client | None = None):
         self._headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=30)
 
     def _get(self, path: str, params: dict) -> dict:
@@ -96,6 +107,28 @@ class TradierChains:
         q = (self._get("/markets/quotes", {"symbols": symbol}).get("quotes") or {}).get("quote")
         q = q[0] if isinstance(q, list) and q else q
         return _num((q or {}).get("last")) if isinstance(q, dict) else None
+
+    def quotes(self, symbols: list[str]) -> dict:
+        body = self._get("/markets/quotes", {"symbols": ",".join(symbols), "greeks": "true"})
+        rows = (body.get("quotes") or {}).get("quote") or []
+        rows = [rows] if isinstance(rows, dict) else rows
+        out = {}
+        for row in rows:
+            symbol = str(row.get("symbol") or "")
+            if symbol not in symbols: continue
+            bid, ask = _num(row.get("bid")), _num(row.get("ask"))
+            g = row.get("greeks") or {}
+            quote = {"symbol": symbol, "bid": bid, "ask": ask, "mid": _mid(bid,ask),
+                     "last": _num(row.get("last")), **_tradier_metadata(row)}
+            try: quote.update(trading_quality.contract(symbol))
+            except ValueError: pass
+            quote.update({key: _num(g.get(key)) for key in ("delta","gamma","theta","vega")})
+            quote['iv'] = _num(g.get('mid_iv')) or _num(g.get('smv_vol'))
+            out[symbol] = quote
+        return out
+
+    def close(self):
+        if self._owns_client: self._client.close()
 
     def expirations(self, symbol: str) -> list[str]:
         got = (self._get("/markets/options/expirations", {"symbol": symbol}).get("expirations") or {})
@@ -122,7 +155,8 @@ class TradierChains:
                         "volume": _num(o.get("volume")) or 0.0, "oi": _num(o.get("open_interest")),
                         "delta": _num(g.get("delta")), "gamma": _num(g.get("gamma")),
                         "theta": _num(g.get("theta")), "vega": _num(g.get("vega")),
-                        "iv": _num(g.get("mid_iv")) or _num(g.get("smv_vol"))})
+                        "iv": _num(g.get("mid_iv")) or _num(g.get("smv_vol")),
+                        **_tradier_metadata(o)})
         return out
 
 
@@ -132,7 +166,12 @@ class AlpacaChains:
 
     def __init__(self, key_id: str, secret: str, client: httpx.Client | None = None):
         self._headers = {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret}
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=30)
+        self.feed = os.getenv('JARVIS_OPTIONS_ALPACA_FEED','indicative').strip().lower()
+        if self.feed not in ('opra','indicative'): raise OptionsDataError('option feed must be opra or indicative')
+        self.name = 'Alpaca OPRA' if self.feed=='opra' else 'Alpaca (indicative, delayed)'
+        self.realtime = self.feed=='opra'
         self._cache: dict[str, list[dict]] = {}
 
     def _get(self, url: str, params: dict) -> dict:
@@ -154,7 +193,7 @@ class AlpacaChains:
         if symbol in self._cache:
             return self._cache[symbol]
         today = datetime.now(timezone.utc).date()
-        params = {"feed": "indicative", "limit": 1000,
+        params = {"feed": self.feed, "limit": 1000,
                   "expiration_date_gte": today.isoformat(),
                   "expiration_date_lte": (today + timedelta(days=75)).isoformat()}
         spot = self.quote(symbol)
@@ -177,13 +216,36 @@ class AlpacaChains:
                             "volume": _num((v.get("dailyBar") or {}).get("v")) or 0.0, "oi": None,
                             "delta": _num(g.get("delta")), "gamma": _num(g.get("gamma")),
                             "theta": _num(g.get("theta")), "vega": _num(g.get("vega")),
-                            "iv": _num(v.get("impliedVolatility"))})
+                            "iv": _num(v.get("impliedVolatility")),
+                            "feed": self.feed, "bid_time": q.get("t"), "ask_time": q.get("t"),
+                            "bid_size": _num(q.get("bs")), "ask_size": _num(q.get("as")),
+                            "greeks_time": None, "multiplier": None, "multiplier_verified": False})
             token = body.get("next_page_token")
             if not token:
                 break
             params = {**params, "page_token": token}
         self._cache[symbol] = out
         return out
+
+    def quotes(self, symbols: list[str]) -> dict:
+        out, stocks, roots = {}, [], set()
+        for symbol in symbols:
+            try: roots.add(trading_quality.contract(symbol)['underlying'])
+            except ValueError: stocks.append(symbol)
+        for root in roots:
+            for quote in self._all(root):
+                if quote['symbol'] in symbols: out[quote['symbol']] = quote
+        if stocks:
+            body = self._get(f"{ALPACA_DATA_URL}/v2/stocks/quotes/latest", {"symbols": ",".join(stocks), "feed": "iex"})
+            for symbol,q in (body.get('quotes') or {}).items():
+                if symbol not in stocks: continue
+                out[symbol] = dict(symbol=symbol, bid=_num(q.get('bp')), ask=_num(q.get('ap')),
+                    bid_time=q.get('t'), ask_time=q.get('t'), bid_size=_num(q.get('bs')),
+                    ask_size=_num(q.get('as')), feed='iex')
+        return out
+
+    def close(self):
+        if self._owns_client: self._client.close()
 
     def expirations(self, symbol: str) -> list[str]:
         return sorted({c["expiration"] for c in self._all(symbol)})
@@ -369,6 +431,8 @@ def followed() -> list[str]:
 
 def record_day(day: str, src=None, symbols: list[str] | None = None, pause: float = 0.3) -> dict:
     """After a close: measure and store every followed underlying, then score."""
+    if day != market.to_et(datetime.now(timezone.utc)).date().isoformat():
+        return {'recorded':0,'failed':[],'why':'Missed historical close cannot be reconstructed from current option quotes'}
     init_db()
     src = src or source()
     if src is None:

@@ -13,6 +13,8 @@ exists to eliminate.
 
 import asyncio
 import logging
+import json
+import task_acceptance
 import math
 import os
 import shutil
@@ -21,6 +23,7 @@ from typing import Callable
 
 import claude_env
 import stream_parser
+import reasoning_policy
 
 log = logging.getLogger("jarvis.run_executor")
 
@@ -225,6 +228,8 @@ class RunExecutor:
         # signal is sent, so whichever coroutine reaches the terminal write
         # first still records CANCELLED and not "failed, exit -15".
         self._cancelling: set[str] = set()
+        self._spawning: set[str] = set()
+        self._closing = False
 
     # -- pub/sub ----------------------------------------------------------
 
@@ -267,7 +272,7 @@ class RunExecutor:
                              project_path: str,
                              resume_from: str | None = None,
                              timeout_sec: float = 0,
-                             model: str | None = None) -> str:
+                             model: str | None = None, acceptance: dict | None = None) -> str:
         """Drive a run row that was created by the caller.
 
         This is the body previously inlined in spawn(); the done-callback
@@ -281,6 +286,12 @@ class RunExecutor:
         # about, with this module as the offender.
         coro = None
         try:
+            if self._closing:
+                raise RuntimeError("executor is shutting down")
+            if acceptance is not None:
+                contract=task_acceptance.validate(acceptance)
+                await asyncio.to_thread(self._store.update_run,run_id,
+                                        acceptance_json=json.dumps(contract))
             resolved_model = self._resolve_model(model)
             # A caller that names no bound (every production caller does not)
             # gets the default one. See _resolve_default_timeout.
@@ -303,7 +314,11 @@ class RunExecutor:
         # Drop the reference once finished: this dict would otherwise grow for
         # the life of the server.
         # wait_for() falls back to the store when the task is already gone.
-        task.add_done_callback(lambda _t: self._tasks.pop(run_id, None))
+        def forget(_task):
+            self._tasks.pop(run_id, None)
+            self._cancelling.discard(run_id)
+            self._spawning.discard(run_id)
+        task.add_done_callback(forget)
         return run_id
 
     def _fail_undriven(self, run_id: str, exc: BaseException) -> None:
@@ -322,12 +337,13 @@ class RunExecutor:
 
     async def spawn(self, prompt: str, project_name: str, project_path: str,
                     origin: str, resume_from: str | None = None,
-                    timeout_sec: float = 0, model: str | None = None) -> str:
+                    timeout_sec: float = 0, model: str | None = None,
+                    acceptance: dict | None = None) -> str:
         run_id = await asyncio.to_thread(
             self._store.create_run, prompt, project_name, project_path,
             origin, resume_from)
         return await self.start_existing(run_id, prompt, project_path,
-                                         resume_from, timeout_sec, model)
+                                         resume_from, timeout_sec, model, acceptance)
 
     async def cancel(self, run_id: str) -> bool:
         """Cancel a run, queued or running.
@@ -372,13 +388,42 @@ class RunExecutor:
             await self._finish(run_id, self._store.RunStatus.CANCELLED)
             task = self._tasks.get(run_id)
             if (task is not None and not task.done()
-                    and run["status"] == self._store.RunStatus.QUEUED):
+                    and run["status"] == self._store.RunStatus.QUEUED
+                    and run_id not in self._spawning):
                 task.cancel()
         finally:
             if self._tasks.get(run_id) is None:
                 # No driver left to consult the intent.
                 self._cancelling.discard(run_id)
         return True
+
+    def resume_accepting(self) -> None:
+        if self.active_count():
+            raise RuntimeError("previous run drivers are still active")
+        # A reusable ASGI application may start on a new event loop. A
+        # semaphore that once queued waiters belongs to the old loop.
+        self._slots = asyncio.Semaphore(self._max_concurrent)
+        self._cancelling.clear()
+        self._spawning.clear()
+        self._closing = False
+
+    async def shutdown(self, timeout: float = 10.0) -> None:
+        """Cancel owned work and await drivers before a server exits/re-execs.
+
+        A driver inside the spawn syscall is not cancelled mid-spawn: its
+        cancellation intent is recorded and it kills the new child before
+        writing a prompt. Termination uses the configured grace periods;
+        timeout bounds the subsequent driver drain. A timeout aborts restart.
+        """
+        self._closing = True
+        identities = tuple(self._tasks)
+        self._cancelling.update(identities)
+        await asyncio.gather(*(self.cancel(identity) for identity in identities))
+        tasks = [self._tasks[i] for i in identities if i in self._tasks]
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=timeout)
+            if pending:
+                raise TimeoutError("run drivers did not stop; restart aborted")
 
     async def _terminate(self, proc) -> None:
         """SIGTERM, then SIGKILL after the grace period.
@@ -439,7 +484,7 @@ class RunExecutor:
     # -- internals --------------------------------------------------------
 
     def _command(self, run_id: str, resume_from: str | None,
-                model: str | None = None) -> list[str]:
+                model: str | None = None, prompt: str = "") -> list[str]:
         base = claude_env.split_command(self._claude_path)
         cmd = base + ["-p", "--output-format", "stream-json", "--verbose",
                       "--session-id", run_id]
@@ -450,7 +495,8 @@ class RunExecutor:
             cmd += ["--resume", resume_from, "--fork-session"]
         # Always explicit, never the CLI's own default — same reasoning as
         # brain.py always passing --model.
-        cmd += ["--model", self._resolve_model(model)]
+        resolved, effort = reasoning_policy.worker_profile(prompt, self._resolve_model(model))
+        cmd += ["--model", resolved, "--effort", effort]
         if _SKIP_PERMISSIONS:
             # Matches the five existing call sites. Without this a run blocks on
             # a permission prompt it has no TTY to answer, and hangs forever.
@@ -574,8 +620,9 @@ class RunExecutor:
                 return
 
             try:
+                self._spawning.add(run_id)
                 proc = await asyncio.create_subprocess_exec(
-                    *self._command(run_id, resume_from, model),
+                    *self._command(run_id, resume_from, model, prompt=prompt),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -600,11 +647,18 @@ class RunExecutor:
                 return
 
             self._procs[run_id] = proc
+            self._spawning.discard(run_id)
             # Drain stderr from the first byte: nothing else reads it until
             # the process has exited, and a chatty run fills the pipe buffer
             # and deadlocks long before that.
             stderr_task = asyncio.create_task(
                 self._drain_stderr(proc, stderr_sink))
+
+            if run_id in self._cancelling:
+                await self._terminate(proc)
+                await self._finish(run_id, self._store.RunStatus.CANCELLED,
+                                   exit_code=proc.returncode)
+                return
 
             # Off the loop like every other store call here: this is two
             # synchronous SQLite calls, and `_consume` is already writing the
@@ -709,8 +763,26 @@ class RunExecutor:
                 await self._finish(run_id, self._store.RunStatus.FAILED,
                                    exit_code=0, error=error[:_STDERR_CHARS])
             elif proc.returncode == 0:
-                await self._finish(run_id, self._store.RunStatus.SUCCEEDED,
-                                   exit_code=0)
+                proof=None
+                if run and run.get("acceptance_json"):
+                    proof=await asyncio.to_thread(task_acceptance.verify,project_path,
+                                                   json.loads(run["acceptance_json"]))
+                    if proof["require_tests"]:
+                        import run_verification
+                        rows=await asyncio.to_thread(self._store.get_events,run_id,0,801)
+                        count=await asyncio.to_thread(self._store.count_events,run_id)
+                        events=[stream_parser.parse_line(row["payload"]) for row in rows]
+                        evidence=run_verification.evidence(events) if count==len(rows)<=800 and all(events) else {}
+                        proof["tests_passed"]=evidence.get("passed") is True
+                        proof["passed"]=proof["passed"] and proof["tests_passed"]
+                    await asyncio.to_thread(self._store.update_run,run_id,
+                                            verification_json=json.dumps(proof))
+                if proof is not None and not proof["passed"]:
+                    await self._finish(run_id,self._store.RunStatus.FAILED,exit_code=0,
+                                       error="Task acceptance checks did not pass")
+                else:
+                    await self._finish(run_id, self._store.RunStatus.SUCCEEDED,
+                                       exit_code=0)
             else:
                 await self._finish(run_id, self._store.RunStatus.FAILED,
                                    exit_code=proc.returncode,
@@ -753,10 +825,13 @@ class RunExecutor:
                 # shutdown and cancellation must still propagate.
                 raise
         finally:
+            self._spawning.discard(run_id)
             self._procs.pop(run_id, None)
             self._cancelling.discard(run_id)
             if stderr_task is not None and not stderr_task.done():
                 stderr_task.cancel()
+                await asyncio.gather(stderr_task, return_exceptions=True)
+            claude_env.close_exited_pipes(proc)
             if slot_held:
                 # Released only after the child has been reaped, and on every
                 # exit path: a leaked permit permanently shrinks capacity.

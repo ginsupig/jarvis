@@ -60,6 +60,8 @@ def init_db() -> None:
                 reflected  INTEGER NOT NULL DEFAULT 0,
                 lesson_id  INTEGER
             );
+            CREATE INDEX IF NOT EXISTS idx_learning_exp_ref
+                ON learning_experiences(kind, ref);
             CREATE INDEX IF NOT EXISTS idx_learning_exp_pending
                 ON learning_experiences(reflected, outcome);
 
@@ -130,6 +132,26 @@ def init_db() -> None:
                 kwargs  TEXT NOT NULL,
                 error   TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS learning_studies (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at  REAL NOT NULL,
+                parent_id   INTEGER,
+                depth       INTEGER NOT NULL DEFAULT 0,
+                question    TEXT NOT NULL,
+                origin      TEXT NOT NULL DEFAULT '',
+                priority    REAL NOT NULL DEFAULT 0,
+                status      TEXT NOT NULL DEFAULT 'queued',
+                attempts    INTEGER NOT NULL DEFAULT 0,
+                started_at  REAL,
+                finished_at REAL,
+                answer      TEXT NOT NULL DEFAULT '',
+                error       TEXT NOT NULL DEFAULT '',
+                lesson_id   INTEGER,
+                spawned     INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_learning_studies_queue
+                ON learning_studies(status, priority, id);
         """)
 
 
@@ -142,6 +164,13 @@ def record_experience(kind: str, outcome: str, subject: str = "",
     """`reflected=True` records something that is not material for a lesson
     (code the user was trying out), so the reflection pass never reads it."""
     with closing(_connect()) as conn, conn:
+        if kind == "run" and ref:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT id FROM learning_experiences WHERE kind = 'run' AND ref = ? "
+                "ORDER BY id LIMIT 1", (ref[:200],)).fetchone()
+            if existing:
+                return int(existing[0])
         cur = conn.execute(
             "INSERT INTO learning_experiences (ts, kind, subject, outcome, detail, ref, "
             "reflected) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -156,6 +185,20 @@ def unreflected_failures(limit: int = 10) -> list[dict]:
             "SELECT * FROM learning_experiences WHERE reflected = 0 AND outcome = 'failure' "
             "ORDER BY id LIMIT ?", (limit,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def pending_reflections(limit: int = 5) -> list[dict]:
+    """Reserve one slot for successful runs; keep failures from starving wins."""
+    if limit <= 0:
+        return []
+    with closing(_connect()) as conn:
+        success = conn.execute(
+            "SELECT * FROM learning_experiences WHERE reflected = 0 "
+            "AND kind = 'run' AND outcome = 'success' ORDER BY id LIMIT 1").fetchall()
+        failures = conn.execute(
+            "SELECT * FROM learning_experiences WHERE reflected = 0 AND outcome = 'failure' "
+            "ORDER BY id LIMIT ?", (max(0, limit - len(success)),)).fetchall()
+    return [dict(row) for row in [*failures, *success]]
 
 
 def mark_reflected(experience_id: int, lesson_id: int | None = None) -> None:
@@ -177,8 +220,12 @@ def experience_counts() -> dict:
                             "GROUP BY outcome").fetchall()
         pending = conn.execute("SELECT COUNT(*) FROM learning_experiences WHERE "
                                "reflected = 0 AND outcome = 'failure'").fetchone()[0]
+        successes = conn.execute("SELECT COUNT(*) FROM learning_experiences WHERE "
+                                 "reflected = 0 AND kind = 'run' AND outcome = 'success'").fetchone()[0]
     counts = {r["outcome"]: r["n"] for r in rows}
     counts["unreflected_failures"] = pending
+    counts["unreflected_successes"] = successes
+    counts["pending_reviews"] = pending + successes
     return counts
 
 
@@ -267,11 +314,33 @@ def add_evidence(lesson_id: int) -> None:
 
 
 def record_application(run_id: str, lesson_ids: list[int]) -> None:
+    if not run_id:
+        return
     with closing(_connect()) as conn, conn:
-        conn.executemany("INSERT OR IGNORE INTO learning_applications (run_id, lesson_id) "
-                         "VALUES (?, ?)", [(run_id, i) for i in lesson_ids])
-        conn.executemany("UPDATE learning_lessons SET uses = uses + 1 WHERE id = ?",
-                         [(i,) for i in lesson_ids])
+        for lesson_id in set(lesson_ids):
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO learning_applications (run_id, lesson_id) VALUES (?, ?)",
+                (run_id, lesson_id))
+            if cur.rowcount:
+                conn.execute("UPDATE learning_lessons SET uses = uses + 1 WHERE id = ?",
+                             (lesson_id,))
+
+
+def strategy_history(limit: int = 1000) -> list[dict]:
+    """Bounded recent run outcomes with applied lessons, one row per run."""
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT e.ref, e.subject, e.detail, e.outcome, "
+            "GROUP_CONCAT(a.lesson_id) AS lesson_ids "
+            "FROM (SELECT e.* FROM learning_experiences e "
+            " WHERE e.kind = 'run' AND e.ref != '' AND NOT EXISTS ("
+            " SELECT 1 FROM learning_experiences old WHERE old.kind = 'run' "
+            " AND old.ref = e.ref AND old.id < e.id) ORDER BY e.id DESC LIMIT ?) e "
+            "LEFT JOIN learning_applications a ON a.run_id = e.ref "
+            "GROUP BY e.id ORDER BY e.id DESC",
+            (max(0, min(limit, 10000)),)).fetchall()
+    return [dict(row, lesson_ids=[int(i) for i in (row['lesson_ids'] or '').split(',') if i])
+            for row in rows]
 
 
 def baseline(lesson_ids: list[int]) -> tuple[int, int]:
@@ -470,3 +539,132 @@ def set_cursor(path: str, offset: int, size: int) -> None:
         conn.execute("INSERT INTO learning_cursors (path, offset, size) VALUES (?, ?, ?) "
                      "ON CONFLICT(path) DO UPDATE SET offset = excluded.offset, "
                      "size = excluded.size", (path, offset, size))
+
+
+# ---------------------------------------------------------------------------
+# Studies: questions JARVIS asks himself (curiosity.py)
+# ---------------------------------------------------------------------------
+#
+# A STUDY is one question the local model works on unprompted. Its answer is
+# kept, may yield a lesson, and spawns the next questions — so the queue is
+# the frontier of what JARVIS is curious about, and it never runs dry.
+
+STUDY_QUEUED, STUDY_RUNNING, STUDY_DONE, STUDY_FAILED = (
+    "queued", "running", "done", "failed")
+
+
+def add_study(question: str, parent_id: int | None = None, depth: int = 0,
+              origin: str = "", priority: float = 0.0) -> int:
+    with closing(_connect()) as conn, conn:
+        cur = conn.execute(
+            "INSERT INTO learning_studies (created_at, parent_id, depth, question, "
+            "origin, priority) VALUES (?, ?, ?, ?, ?, ?)",
+            (time.time(), parent_id, depth, question[:400], origin[:80], priority))
+        return int(cur.lastrowid)
+
+
+def claim_study() -> dict | None:
+    """Take the most promising queued study, atomically: several workers call
+    this at once and each must get a different one."""
+    with closing(_connect()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM learning_studies WHERE status = ? "
+            "ORDER BY priority DESC, id LIMIT 1", (STUDY_QUEUED,)).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE learning_studies SET status = ?, started_at = ?, "
+                     "attempts = attempts + 1 WHERE id = ?",
+                     (STUDY_RUNNING, time.time(), row["id"]))
+        study = dict(row)
+        study["attempts"] += 1
+        study["status"] = STUDY_RUNNING
+        return study
+
+
+def finish_study(study_id: int, answer: str, lesson_id: int | None, spawned: int) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute("UPDATE learning_studies SET status = ?, finished_at = ?, answer = ?, "
+                     "lesson_id = ?, spawned = ?, error = '' WHERE id = ?",
+                     (STUDY_DONE, time.time(), answer[:4000], lesson_id, spawned, study_id))
+
+
+def release_study(study_id: int, error: str, give_up: bool) -> None:
+    """Back on the queue after a model failure, or failed for good."""
+    with closing(_connect()) as conn, conn:
+        conn.execute("UPDATE learning_studies SET status = ?, error = ?, finished_at = ? "
+                     "WHERE id = ?",
+                     (STUDY_FAILED if give_up else STUDY_QUEUED, error[:500],
+                      time.time() if give_up else None, study_id))
+
+
+def requeue_running_studies() -> int:
+    """Studies left `running` by a previous process that died mid-answer."""
+    with closing(_connect()) as conn, conn:
+        return conn.execute("UPDATE learning_studies SET status = ? WHERE status = ?",
+                            (STUDY_QUEUED, STUDY_RUNNING)).rowcount
+
+
+def prune_studies(max_depth: int, keep: int) -> int:
+    """Set aside queued studies past the depth cap, then all but the `keep`
+    most promising of the rest. Returns how many were set aside."""
+    now = time.time()
+    with closing(_connect()) as conn, conn:
+        deep = conn.execute(
+            "UPDATE learning_studies SET status = ?, error = ?, finished_at = ? "
+            "WHERE status = ? AND depth > ?",
+            (STUDY_FAILED, f"pruned: deeper than {max_depth}", now,
+             STUDY_QUEUED, max_depth)).rowcount
+        extra = conn.execute(
+            "UPDATE learning_studies SET status = ?, error = ?, finished_at = ? "
+            "WHERE status = ? AND id NOT IN (SELECT id FROM learning_studies "
+            "WHERE status = ? ORDER BY priority DESC, id LIMIT ?)",
+            (STUDY_FAILED, f"pruned: queue over {keep}", now,
+             STUDY_QUEUED, STUDY_QUEUED, keep)).rowcount
+    return deep + extra
+
+
+def study_questions(limit: int = 800) -> list[str]:
+    """Recent questions, asked or waiting — what a new one must not repeat."""
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT question FROM learning_studies ORDER BY id DESC "
+                            "LIMIT ?", (limit,)).fetchall()
+    return [r[0] for r in rows]
+
+
+def get_study(study_id: int) -> dict | None:
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT * FROM learning_studies WHERE id = ?",
+                           (study_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def recent_studies(status: str | None = None, limit: int = 20) -> list[dict]:
+    with closing(_connect()) as conn:
+        if status:
+            rows = conn.execute(
+                "SELECT * FROM learning_studies WHERE status = ? "
+                "ORDER BY COALESCE(finished_at, started_at, created_at) DESC LIMIT ?",
+                (status, limit)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM learning_studies ORDER BY id DESC LIMIT ?",
+                                (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def study_counts() -> dict:
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT status, COUNT(*) FROM learning_studies "
+                            "GROUP BY status").fetchall()
+        depth = conn.execute("SELECT MAX(depth) FROM learning_studies "
+                             "WHERE status = ?", (STUDY_DONE,)).fetchone()[0]
+    counts = {s: 0 for s in (STUDY_QUEUED, STUDY_RUNNING, STUDY_DONE, STUDY_FAILED)}
+    counts.update({r[0]: r[1] for r in rows})
+    counts["deepest"] = depth or 0
+    return counts
+
+
+def has_queued_study() -> bool:
+    with closing(_connect()) as conn:
+        return conn.execute("SELECT 1 FROM learning_studies WHERE status = ? LIMIT 1",
+                            (STUDY_QUEUED,)).fetchone() is not None

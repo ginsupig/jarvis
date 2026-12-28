@@ -11,6 +11,7 @@
 
 interface StatusResponse {
   claude_code_installed: boolean;
+  voice?: { backend: string; ready: boolean; name: string };
   server_port: number;
   uptime_seconds: number;
   env_keys_set: {
@@ -73,10 +74,11 @@ function buildPanelHTML(): string {
 
         <!-- API Keys -->
         <section class="settings-section" id="section-api-keys">
-          <h3>API Keys</h3>
+          <h3>Voice and API Keys</h3>
+          <p id="local-voice-status" style="display:none"></p>
 
           <div class="settings-field">
-            <label>Fish Audio API Key</label>
+            <label>Fish Audio API Key (optional with a local voice)</label>
             <div class="settings-input-row">
               <input type="password" id="input-fish-key" placeholder="Fish Audio key..." />
               <button class="settings-btn" id="btn-test-fish">Test</button>
@@ -189,7 +191,13 @@ async function loadStatus() {
     if (serverDetail) serverDetail.textContent = `port ${status.server_port} | up ${formatUptime(status.uptime_seconds)}`;
 
     // API key status dots
-    setDotStatus("status-fish", status.env_keys_set.fish_audio ? "green" : "red");
+    const localVoice = status.voice?.backend === "kokoro" && status.voice.ready;
+    setDotStatus("status-fish", status.env_keys_set.fish_audio ? "green" : localVoice ? "off" : "red");
+    const localStatus = document.getElementById("local-voice-status");
+    if (localStatus) {
+      localStatus.style.display = localVoice ? "block" : "none";
+      localStatus.textContent = localVoice ? "Local neural speech is ready. No paid voice key is required." : "";
+    }
 
     // System info
     const portEl = document.getElementById("sysinfo-port");
@@ -364,7 +372,7 @@ export async function openSettings() {
   await loadPreferences();
 
   // Check for first-time setup
-  if (status && !status.env_keys_set.fish_audio) {
+  if (status && !(status.voice?.ready ?? status.env_keys_set.fish_audio)) {
     enterSetupMode();
   }
 }
@@ -388,7 +396,7 @@ export function isSettingsOpen(): boolean {
 export async function checkFirstTimeSetup(): Promise<boolean> {
   try {
     const status = await apiGet<StatusResponse>("/api/settings/status");
-    if (!status.env_keys_set.fish_audio) {
+    if (!(status.voice?.ready ?? status.env_keys_set.fish_audio)) {
       openSettings();
       return true;
     }

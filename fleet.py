@@ -314,6 +314,7 @@ WATCH_SAY = {
     "account_blocked": ("{bot}'s paper account is blocked from trading", ""),
     "account_unreachable": ("I couldn't reach {bot}'s paper account", ""),
     "position_unprotected": ("{bot} holds {symbol} with no broker stop", ""),
+    "bot_down_with_exposure": ("{bot} is down while holding {symbol}, and nothing is managing it", ""),
     "task_stopped": ("{bot} had stopped", "started it again"),
     "task_failed": ("{bot} failed its last run, most likely on its keys", ""),
     "jarvis_down": ("I was down", "restarted myself"),

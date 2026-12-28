@@ -1231,13 +1231,21 @@ async def test_a_failed_synthesis_does_not_break_the_chain(h):
     u = await s.say("Alpha one. Bravo two.")
     assert not await s.wait_for(u, timeout=0.15), "chunk 0 is still playing"
     assert u.played == -1 and u.held_ack == 1
-    await asyncio.sleep(0.35)
+    # Poll the observable completion rather than assuming a timer callback
+    # has already run after one fixed sleep on a loaded Windows event loop.
+    async def completed():
+        while not u.done:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(completed(), timeout=1.5)
     assert u.played == 1 and u.done, "and it finishes on the audio's schedule"
 
     u = await s.say("Alpha one. Bravo two. Charlie three.")
     await asyncio.sleep(0.15)
     assert u.sent == 1 and u.held_ack == 1, "the failed chunk waits its turn"
-    await asyncio.sleep(0.4)                  # chunk 0's floor lands, chunk 2 goes out
+    async def third_sent():
+        while u.sent < 2:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(third_sent(), timeout=1.5)
     assert u.sent == 2
     assert u.chunks[2].earliest_ack >= u.chunks[0].earliest_ack + 0.3, \
         "chunk 2 cannot end before chunk 0 could, whatever happened to chunk 1"
