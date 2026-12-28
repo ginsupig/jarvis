@@ -309,6 +309,17 @@ JARVIS builds**. It is only this repository's own copies that are gone.
   lessons on trial without approval, and adopt improved versions of approved
   skills that pass their full suite and gain no new module. Brain lessons and
   new skills always wait for the user
+- `JARVIS_SATURDAY_AUDIT` (default on), `JARVIS_SATURDAY_AUDIT_AT` (07:00
+  local) — `saturday_audit.py`: every Saturday (Sunday catch-up; nothing new
+  starts once the week begins) one run per bot, one at a time (origin
+  `saturday-audit`): the fleet's runtime copies plus
+  `<data>/saturday_audit/bots.json`, each handed its week's issues from
+  `inbox/<bot>.md`. A run fixes defects and changes any rule (pre-registered
+  too, as a change-log amendment) that beats the current rules on dev and
+  out-of-sample backtests, one `jarvis-audit:` commit each on the live
+  branch, never pushed; report `<data>/saturday_audit/<saturday>/<bot>.md`,
+  then SUMMARY.md and one posted line. The user chose this 2026-12-27.
+  Tests: off (conftest)
 - `JARVIS_EMPIRE_URL` / `JARVIS_EMPIRE_OUTCOMES` / `JARVIS_EMPIRE_STUDY_MIN`
   (optional) — MegaEmpire's dashboard, its bots' outcome logs (comma
   separated, `name=path` allowed), and how often to re-read them (default 15

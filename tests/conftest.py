@@ -9,6 +9,7 @@ import pytest_asyncio
 def _never_spawn_a_real_brain(monkeypatch):
     """server.lifespan builds the brain but must not start `claude` under test."""
     monkeypatch.setenv("JARVIS_BRAIN_AUTOSTART", "0")
+    monkeypatch.setenv("JARVIS_SATURDAY_AUDIT", "0")
 
 
 @pytest.fixture(autouse=True)

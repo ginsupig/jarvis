@@ -106,6 +106,7 @@ import news
 import options
 import trade_plan
 import bot_audit
+import saturday_audit
 import debate
 import market
 import notifier
@@ -1910,6 +1911,9 @@ async def lifespan(application: FastAPI):
             task.add_done_callback(_background.discard)
         if fleet_study.enabled():
             _background.add(task := asyncio.create_task(_fleet_study_loop(), name="fleet-study"))
+            task.add_done_callback(_background.discard)
+        if saturday_audit.enabled_from_env():
+            _background.add(task := asyncio.create_task(_saturday_audit_loop(), name="saturday-audit"))
             task.add_done_callback(_background.discard)
         try:
             await debate_tournament.start()
@@ -6803,7 +6807,9 @@ TAINTING_TOOLS.update({
 @app.get("/api/learning")
 async def api_learning():
     await asyncio.to_thread(_learning_ready)
-    return await asyncio.to_thread(learning_engine.status)
+    snapshot = await asyncio.to_thread(learning_engine.status)
+    snapshot["saturday_audit"] = saturday_audit_status()
+    return snapshot
 
 
 class LearningRef(BaseModel):
@@ -7097,6 +7103,43 @@ async def _options_once(force: bool = False) -> dict:
     got = await asyncio.to_thread(options.record_day, day)
     got["ideas_scored"] = await asyncio.to_thread(trade_plan.score_ideas)
     return got
+
+
+# The Saturday self-audit (saturday_audit.py): one run per bot, one at a time.
+async def _audit_spawn(prompt: str, name: str, path: str) -> str:
+    return await run_executor_instance.spawn(compose_run_prompt(prompt), name, path,
+                                             saturday_audit.ORIGIN)
+
+
+def _audit_run_status(run_id: str):
+    run = run_store.get_run(run_id)
+    if not run:
+        return "missing"
+    status = run.get("status")
+    return status if status in run_store.RunStatus.TERMINAL else None
+
+
+async def _audit_post(line: str) -> None:
+    await _post(line, "Saturday audit")
+
+
+saturday_auditor = saturday_audit.SaturdayAudit(_audit_spawn, run_status=_audit_run_status,
+                                                post=_audit_post)
+
+
+def saturday_audit_status() -> dict:
+    return saturday_auditor.status()
+
+
+async def _saturday_audit_loop() -> None:
+    while True:
+        try:
+            await saturday_auditor.tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("saturday audit failed", exc_info=True)
+        await asyncio.sleep(300)
 
 
 async def _fleet_study_loop() -> None:

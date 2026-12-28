@@ -407,6 +407,8 @@ _FLEET_ROWS = (
     "underscores, else dropped), symbols market.normalise_symbol, and the rest "
     "are numbers and regime words market.py chose")
 EXEMPT = {
+    "saturday_audit.summarize": "Copies each audit run's own report file into SUMMARY.md on disk and posts only a count and that file's path; a run's status is a run_store enum. Nothing from a report is spoken or put in a prompt",
+    "saturday_audit.tick": "Puts the bot's inbox (written by the user or Claude in the user's sessions) and bot_audit's evidence into an unattended audit brief; the user chose unattended weekly audits with live commits on 2026-12-27, each change one revertable jarvis-audit: commit",
     "learning._activate": _LEARNING_ROW,
     "learning._lesson_summary": _LEARNING_ROW,
     "learning._may_trial": _LEARNING_ROW,
