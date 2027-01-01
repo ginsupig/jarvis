@@ -868,6 +868,18 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "megatrader",
+        "description": (
+            "Read the MegaTrader 100-check research scorecard using cached market "
+            "and fleet evidence. Without a desk, report coverage; with a desk, "
+            "show its ten measured, missing, stale or flagged diagnostics. "
+            "Not a signal, order authorization, or risk override."),
+        "inputSchema": {"type": "object", "properties": {
+            "desk": {"type": "string", "enum": ["market", "macro", "technical",
+                "rotation", "options", "events", "risk", "execution", "learning",
+                "governance"]}}, "additionalProperties": False},
+    },
+    {
         "name": "market_fleet",
         "description": (
             "What the user's paper-trading bots (the MegaEmpire fleet) have shown "
