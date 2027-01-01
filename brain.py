@@ -86,6 +86,7 @@ ALLOWED_TOOLS = [
     "mcp__jarvis__market_watchlist",
     "mcp__jarvis__market_refresh",
     "mcp__jarvis__market_fleet",
+    "mcp__jarvis__megatrader",
     "mcp__jarvis__fleet_health",
     "mcp__jarvis__fleet_fix",
     "mcp__jarvis__broker_accounts",

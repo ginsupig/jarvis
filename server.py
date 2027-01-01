@@ -101,6 +101,7 @@ import learning_store
 import accounts
 import autopilot
 import fleet
+import megatrader
 import fleet_study
 import news
 import options
@@ -6956,6 +6957,15 @@ async def _market_refresh_quietly() -> None:
         log.warning("market refresh failed", exc_info=True)
 
 
+async def tool_megatrader(args: dict) -> str:
+    """Read-only research diagnostics; no order or allocation action."""
+    desk = args.get("desk", "")
+    if not isinstance(desk, str):
+        return "Choose a MegaTrader desk by name."
+    rows = await asyncio.to_thread(megatrader.current_rows)
+    return megatrader.summary(rows, desk)
+
+
 async def tool_market_fleet(args: dict) -> str:
     """What the user's paper bots' completed trades have shown, per bot,
     strategy, and market regime. Read-only; fleet.py held every name it
@@ -7028,6 +7038,7 @@ TOOL_HANDLERS.update({
     "market_watchlist": tool_market_watchlist,
     "market_refresh": tool_market_refresh,
     "market_fleet": tool_market_fleet,
+    "megatrader": tool_megatrader,
     "fleet_health": tool_fleet_health,
     "fleet_fix": tool_fleet_fix,
 })
@@ -7035,6 +7046,7 @@ TOOL_HANDLERS.update({
 # the fleet on request is the user's call.
 ACTING_TOOLS.update({"market_watchlist", "market_refresh", "fleet_fix"})
 TAINT_EXEMPT_TOOLS.update({
+    "megatrader": "fixed catalog labels and validated numbers; no external text",
     "market_fleet": (
         "it reads the fleet brain's trade table, not a session: numbers fleet.py "
         "computed, regime words market.py chose, and bot/strategy names held to "
